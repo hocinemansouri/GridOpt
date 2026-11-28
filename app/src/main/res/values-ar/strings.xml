@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">OptiGrade</string>
+    <string name="nav_quizzes">الاختبارات</string>
+    <string name="nav_scan">المسح</string>
+    <string name="nav_results">النتائج</string>
+    <string name="nav_reports">التقارير</string>
+    <string name="nav_host">الاستضافة</string>
+    <string name="camera_permission_title">مطلوب إذن الكاميرا</string>
+    <string name="camera_permission_rationale">يستخدم التطبيق الكاميرا لاكتشاف علامات الزوايا وتصحيح أوراق الإجابة فورياً.</string>
+    <string name="grant_camera_permission">تفعيل الكاميرا</string>
+    <string name="import_photo_sheet">استيراد صورة الورقة</string>
+    <string name="save_to_downloads">تم الحفظ في التنزيلات</string>
+</resources>

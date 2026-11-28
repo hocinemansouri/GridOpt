@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">OptiGrade</string>
+    <string name="nav_quizzes">Quizzes</string>
+    <string name="nav_scan">Scan</string>
+    <string name="nav_results">Results</string>
+    <string name="nav_reports">Reports</string>
+    <string name="nav_host">Host</string>
+    <string name="camera_permission_title">Camera Access Required</string>
+    <string name="camera_permission_rationale">OptiGrade uses your camera to detect corner alignment markers and grade QCM bubble sheets in real time.</string>
+    <string name="grant_camera_permission">Enable Camera</string>
+    <string name="import_photo_sheet">Import Sheet Photo</string>
+    <string name="save_to_downloads">Saved to Downloads</string>
+</resources>

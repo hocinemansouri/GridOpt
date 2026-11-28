@@ -1,0 +1,497 @@
+package com.example
+
+import android.app.Activity
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.FactCheck
+import androidx.compose.material.icons.automirrored.rounded.FactCheck
+import androidx.compose.material.icons.outlined.Analytics
+import androidx.compose.material.icons.outlined.CenterFocusStrong
+import androidx.compose.material.icons.outlined.Quiz
+import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.Quiz
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.data.local.LocalOptiGradeRepository
+import com.example.data.local.OptiGradeDatabase
+import com.example.data.model.AppThemeMode
+import com.example.i18n.AppStrings
+import com.example.i18n.EnStrings
+import com.example.i18n.LocalAppStrings
+import com.example.i18n.buildArabicStrings
+import com.example.server.MobileHostServer
+import com.example.ui.OptiGradeViewModel
+import com.example.ui.UiState
+import com.example.ui.screens.AnalyticsScreen
+import com.example.ui.screens.ExamTemplateEditScreen
+import com.example.ui.screens.HostScreen
+import com.example.ui.screens.QuizzesScreen
+import com.example.ui.screens.ResultsScreen
+import com.example.ui.screens.ScanScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.theme.OptiGradeTheme
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            OptiGradeApp()
+        }
+    }
+}
+
+private enum class AppDestination(
+    val route: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String
+) {
+    QUIZZES("quizzes", Icons.Rounded.Quiz, Icons.Outlined.Quiz, "nav_quizzes"),
+    SCAN("scan", Icons.Rounded.CenterFocusStrong, Icons.Outlined.CenterFocusStrong, "nav_scan"),
+    RESULTS("results", Icons.AutoMirrored.Rounded.FactCheck, Icons.AutoMirrored.Outlined.FactCheck, "nav_results"),
+    REPORTS("reports", Icons.Rounded.Analytics, Icons.Outlined.Analytics, "nav_reports")
+}
+
+private const val ROUTE_SETTINGS = "settings"
+private const val ROUTE_HOST = "host"
+private const val ROUTE_TEMPLATE_EDITOR = "template_editor/{quizId}"
+
+private fun AppDestination.label(s: AppStrings): String = when (this) {
+    AppDestination.QUIZZES -> s.navQuizzes
+    AppDestination.SCAN -> s.navScan
+    AppDestination.RESULTS -> s.navResults
+    AppDestination.REPORTS -> s.navReports
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun OptiGradeApp() {
+    val context = LocalContext.current
+
+    val viewModel: OptiGradeViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val db = OptiGradeDatabase.getInstance(app)
+                val repository = LocalOptiGradeRepository(db.optiGradeDao())
+                val hostServer = MobileHostServer(repository, app.applicationContext)
+                OptiGradeViewModel(app.applicationContext, repository, hostServer)
+            }
+        }
+    )
+
+    val isArabic by viewModel.isArabic.collectAsStateWithLifecycle()
+    val arabicNumeralStyle by viewModel.arabicNumeralStyle.collectAsStateWithLifecycle()
+    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val systemDark = isSystemInDarkTheme()
+    val useDarkTheme = when (themeMode) {
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.DARK -> true
+        AppThemeMode.SYSTEM -> systemDark
+    }
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window
+            if (window != null) {
+                WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !useDarkTheme
+                WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = !useDarkTheme
+            }
+        }
+    }
+
+    val customTypes by viewModel.customTypesState.collectAsStateWithLifecycle()
+    val defaultScoringMode by viewModel.defaultScoringMode.collectAsStateWithLifecycle()
+    val defaultPointsPerQuestion by viewModel.defaultPointsPerQuestion.collectAsStateWithLifecycle()
+    val defaultSchoolName by viewModel.defaultSchoolName.collectAsStateWithLifecycle()
+    val defaultSubject by viewModel.defaultSubject.collectAsStateWithLifecycle()
+    val defaultExamTime by viewModel.defaultExamTime.collectAsStateWithLifecycle()
+    val examTimePresets by viewModel.examTimePresets.collectAsStateWithLifecycle()
+    val quizzesState by viewModel.quizzesState.collectAsStateWithLifecycle()
+    val resultsState by viewModel.resultsState.collectAsStateWithLifecycle()
+    val selectedQuiz by viewModel.selectedQuiz.collectAsStateWithLifecycle()
+    val selectedAnalytics by viewModel.selectedAnalytics.collectAsStateWithLifecycle()
+    val pendingReview by viewModel.pendingReview.collectAsStateWithLifecycle()
+    val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val hostState by viewModel.hostState.collectAsStateWithLifecycle()
+
+    var pendingPreviewQuizId by remember { mutableStateOf<String?>(null) }
+
+    val appStrings = if (isArabic) buildArabicStrings(arabicNumeralStyle) else EnStrings
+    val layoutDirection = if (isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr
+
+    val quizzes = (quizzesState as? UiState.Success)?.data.orEmpty()
+    val results = (resultsState as? UiState.Success)?.data.orEmpty()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(statusMessage) {
+        val msg = statusMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.clearStatusMessage()
+    }
+
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route ?: AppDestination.QUIZZES.route
+
+    fun navigateTab(route: String) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    OptiGradeTheme(darkTheme = useDarkTheme) {
+        CompositionLocalProvider(
+            LocalAppStrings provides appStrings,
+            LocalLayoutDirection provides layoutDirection
+        ) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useRail = maxWidth >= 720.dp
+
+            Scaffold(
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                topBar = {
+                    TopAppBar(
+                        title = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = appStrings.appTitle,
+                                    style = MaterialTheme.typography.titleLarge
+                                )
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = appStrings.localBadge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        },
+                        actions = {
+                            IconButton(
+                                onClick = {
+                                    if (currentRoute == ROUTE_SETTINGS) {
+                                        navController.popBackStack()
+                                    } else {
+                                        navigateTab(ROUTE_SETTINGS)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .padding(end = 4.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("topbar_settings_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Settings,
+                                    contentDescription = appStrings.navSettings,
+                                    tint = if (currentRoute == ROUTE_SETTINGS || currentRoute == ROUTE_HOST) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        )
+                    )
+                },
+                bottomBar = {
+                    if (!useRail) {
+                        NavigationBar {
+                            AppDestination.entries.forEach { dest ->
+                                val selected = currentRoute == dest.route
+                                val lbl = dest.label(appStrings)
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateTab(dest.route) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                            contentDescription = lbl
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = lbl,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    },
+                                    modifier = Modifier.testTag(dest.testTag)
+                                )
+                            }
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    if (useRail) {
+                        NavigationRail {
+                            AppDestination.entries.forEach { dest ->
+                                val selected = currentRoute == dest.route
+                                val lbl = dest.label(appStrings)
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { navigateTab(dest.route) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                            contentDescription = lbl
+                                        )
+                                    },
+                                    label = { Text(lbl) },
+                                    modifier = Modifier.testTag(dest.testTag)
+                                )
+                            }
+                        }
+                    }
+
+                    NavHost(
+                        navController = navController,
+                        startDestination = AppDestination.QUIZZES.route,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        composable(AppDestination.QUIZZES.route) {
+                            QuizzesScreen(
+                                quizzesState = quizzesState,
+                                selectedQuiz = selectedQuiz,
+                                customTypes = customTypes,
+                                defaultScoringMode = defaultScoringMode,
+                                defaultPointsPerQuestion = defaultPointsPerQuestion,
+                                defaultSchoolName = defaultSchoolName,
+                                defaultSubject = defaultSubject,
+                                defaultExamTime = defaultExamTime,
+                                pendingPreviewQuizId = pendingPreviewQuizId,
+                                onConsumePendingPreview = { pendingPreviewQuizId = null },
+                                onSelectQuiz = viewModel::selectQuiz,
+                                onNavigateToScan = { navigateTab(AppDestination.SCAN.route) },
+                                onOpenSettings = { navigateTab(ROUTE_SETTINGS) },
+                                onEditTemplateLayout = { quiz ->
+                                    navController.navigate("template_editor/${quiz.id}")
+                                },
+                                onSaveQuiz = viewModel::saveOrUpdateQuiz,
+                                onDeleteQuiz = viewModel::deleteQuiz,
+                                onExportPng = { quiz, share -> viewModel.exportQuizPng(context, quiz, share) },
+                                onExportPdf = { quiz, share -> viewModel.exportQuizPdf(context, quiz, share) },
+                                onExportExamDocPdf = { quiz, includeOmr, includeKey, share ->
+                                    viewModel.exportExamDocumentPdf(context, quiz, includeOmr, includeKey, share)
+                                },
+                                onExportExcelTemplate = { quiz, asXlsx, share ->
+                                    viewModel.exportExamExcelTemplate(context, quiz, asXlsx, share)
+                                },
+                                onCopyAiPrompt = { quiz ->
+                                    viewModel.copyAiTemplatePrompt(context, quiz)
+                                },
+                                onImportExcelIntoQuiz = { uri, quiz ->
+                                    viewModel.importExamSpreadsheetIntoQuiz(context, uri, quiz)
+                                },
+                                onParseExcelIntoDraft = { uri, draft, onParsed ->
+                                    viewModel.parseExamSpreadsheetDraft(context, uri, draft, onParsed)
+                                }
+                            )
+                        }
+                        composable(ROUTE_TEMPLATE_EDITOR) { entry ->
+                            val quizId = entry.arguments?.getString("quizId").orEmpty()
+                            val targetQuiz = quizzes.firstOrNull { it.id == quizId } ?: selectedQuiz
+                            ExamTemplateEditScreen(
+                                quiz = targetQuiz,
+                                defaultSchoolName = defaultSchoolName,
+                                defaultSubject = defaultSubject,
+                                defaultExamTime = defaultExamTime,
+                                onBack = { navController.popBackStack() },
+                                onSaveLayout = { updatedQuiz, previewAfter ->
+                                    viewModel.saveOrUpdateQuiz(updatedQuiz) { saved ->
+                                        if (previewAfter) {
+                                            pendingPreviewQuizId = saved.id
+                                        }
+                                        navController.popBackStack()
+                                    }
+                                }
+                            )
+                        }
+                        composable(AppDestination.SCAN.route) {
+                            ScanScreen(
+                                quizzes = quizzes,
+                                selectedQuiz = selectedQuiz,
+                                pendingReview = pendingReview,
+                                isBusy = isBusy,
+                                onSelectQuiz = viewModel::selectQuiz,
+                                onNavigateToQuizzes = { navigateTab(AppDestination.QUIZZES.route) },
+                                onProcessBitmap = viewModel::processBitmapForGrading,
+                                onLiveFrameLocked = viewModel::setPendingScanFromLiveFrame,
+                                onRunSampleScan = viewModel::runSampleScanSimulation,
+                                onTogglePendingAnswer = viewModel::togglePendingAnswer,
+                                onUpdateTextAnswer = viewModel::updatePendingTextAnswer,
+                                onUpdateStudentInfo = viewModel::updatePendingStudentInfo,
+                                onCommitResult = viewModel::commitPendingScanResult,
+                                onDismissReview = viewModel::dismissPendingReview
+                            )
+                        }
+                        composable(AppDestination.RESULTS.route) {
+                            ResultsScreen(
+                                quizzes = quizzes,
+                                selectedQuiz = selectedQuiz,
+                                resultsState = resultsState,
+                                onSelectQuiz = viewModel::selectQuiz,
+                                onNavigateToScan = { navigateTab(AppDestination.SCAN.route) },
+                                onUpdateResult = viewModel::updateExistingResult,
+                                onDeleteResult = viewModel::deleteResult
+                            )
+                        }
+                        composable(AppDestination.REPORTS.route) {
+                            AnalyticsScreen(
+                                quizzes = quizzes,
+                                selectedQuiz = selectedQuiz,
+                                analytics = selectedAnalytics,
+                                results = results,
+                                onSelectQuiz = viewModel::selectQuiz,
+                                onNavigateToScan = { navigateTab(AppDestination.SCAN.route) },
+                                onExportPdfReport = { quiz, analytics, resList ->
+                                    viewModel.exportAnalyticsPdf(context, quiz, analytics, resList)
+                                },
+                                onExportCsvReport = { quiz, resList ->
+                                    viewModel.exportAnalyticsCsv(context, quiz, resList)
+                                }
+                            )
+                        }
+                        composable(ROUTE_HOST) {
+                            HostScreen(
+                                hostState = hostState,
+                                quizCount = quizzes.size,
+                                resultCount = results.size,
+                                onStartHost = viewModel::startHostServer,
+                                onStopHost = viewModel::stopHostServer,
+                                onUpdatePin = viewModel::updateHostPin,
+                                onRefreshInterfaces = viewModel::refreshHostInterfaces,
+                                onShowMessage = { msg ->
+                                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                },
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+                        composable(ROUTE_SETTINGS) {
+                            BackHandler {
+                                navController.popBackStack()
+                            }
+                            SettingsScreen(
+                                isArabic = isArabic,
+                                arabicNumeralStyle = arabicNumeralStyle,
+                                themeMode = themeMode,
+                                defaultScoringMode = defaultScoringMode,
+                                defaultPointsPerQuestion = defaultPointsPerQuestion,
+                                defaultSchoolName = defaultSchoolName,
+                                defaultSubject = defaultSubject,
+                                defaultExamTime = defaultExamTime,
+                                examTimePresets = examTimePresets,
+                                customTypes = customTypes,
+                                hostState = hostState,
+                                quizCount = quizzes.size,
+                                resultCount = results.size,
+                                onSetLanguage = viewModel::setLanguage,
+                                onSetArabicNumeralStyle = viewModel::setArabicNumeralStyle,
+                                onSetThemeMode = viewModel::setThemeMode,
+                                onUpdateDefaults = viewModel::updateDefaultQuizSettings,
+                                onUpdateExamDefaults = viewModel::updateExamHeaderDefaults,
+                                onAddExamTimePreset = viewModel::addExamTimePreset,
+                                onRemoveExamTimePreset = viewModel::removeExamTimePreset,
+                                onResetExamTimePresets = viewModel::resetExamTimePresets,
+                                onSaveCustomType = viewModel::saveCustomQuestionType,
+                                onDeleteCustomType = viewModel::deleteCustomQuestionType,
+                                onStartHost = viewModel::startHostServer,
+                                onStopHost = viewModel::stopHostServer,
+                                onUpdatePin = viewModel::updateHostPin,
+                                onShowMessage = { msg ->
+                                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                },
+                                onOpenHostConsole = {
+                                    navController.navigate(ROUTE_HOST) { launchSingleTop = true }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+}
