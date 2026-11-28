@@ -59,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -78,17 +79,9 @@ import com.example.i18n.LocalAppStrings
 import com.example.omr.ImportedExamResult
 import com.example.ui.components.BubbleToggleChip
 import com.example.ui.components.QuestionTypePill
+import com.example.ui.config.UiConfig
+import com.example.ui.config.UiStateSavers
 import kotlin.random.Random
-
-private val QUIZ_EDITOR_SPREADSHEET_MIME_TYPES = arrayOf(
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.ms-excel",
-    "text/csv",
-    "text/comma-separated-values",
-    "application/csv",
-    "text/plain",
-    "*/*"
-)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -99,6 +92,7 @@ fun QuizEditorScreen(
     defaultPointsPerQuestion: Double,
     defaultSchoolName: String,
     defaultSubject: String,
+    defaultCurriculum: String = "",
     defaultExamTime: String,
     onOpenSettings: () -> Unit,
     onBack: () -> Unit,
@@ -112,14 +106,18 @@ fun QuizEditorScreen(
 
     val s = LocalAppStrings.current
     val initialKey = initial?.id.orEmpty()
-    val initialCount = (initial?.questionCount?.toInt() ?: 10).coerceIn(1, 60)
+    val initialCount = (initial?.questionCount?.toInt() ?: UiConfig.ExamBounds.DefaultQuestionCount)
+        .coerceIn(UiConfig.ExamBounds.MinQuestions, UiConfig.ExamBounds.MaxQuestions)
 
     var title by rememberSaveable(initialKey) { mutableStateOf(initial?.title ?: "") }
     val resolvedSchool = remember(initialKey, initial?.schoolName, defaultSchoolName) {
         initial?.schoolName?.ifBlank { defaultSchoolName } ?: defaultSchoolName
     }
-    val resolvedSubject = remember(initialKey, initial?.subject, defaultSubject) {
-        initial?.subject?.ifBlank { defaultSubject } ?: defaultSubject
+    var subjectInput by rememberSaveable(initialKey) {
+        mutableStateOf(initial?.subject?.ifBlank { defaultSubject } ?: defaultSubject)
+    }
+    var curriculumInput by rememberSaveable(initialKey) {
+        mutableStateOf(initial?.curriculum?.ifBlank { defaultCurriculum } ?: defaultCurriculum)
     }
     val resolvedExamTime = remember(initialKey, initial?.examTime, defaultExamTime) {
         initial?.examTime?.ifBlank { defaultExamTime } ?: defaultExamTime
@@ -129,7 +127,10 @@ fun QuizEditorScreen(
     var activeQuestion by rememberSaveable(initialKey) { mutableIntStateOf(1) }
     var stepperMode by rememberSaveable(initialKey) { mutableStateOf(true) }
     var choicesCount by rememberSaveable(initialKey) {
-        mutableIntStateOf(initial?.choicesPerQuestion?.toInt()?.coerceIn(3, 5) ?: 4)
+        mutableIntStateOf(
+            (initial?.choicesPerQuestion?.toInt() ?: 4)
+                .coerceIn(UiConfig.ExamBounds.MinChoices, UiConfig.ExamBounds.MaxChoices)
+        )
     }
     var columnsCount by rememberSaveable(initialKey) {
         mutableIntStateOf(
@@ -140,7 +141,13 @@ fun QuizEditorScreen(
             }
         )
     }
-    var scoringMode by remember(initialKey) {
+    val scoringModeSaver = remember(defaultScoringMode) {
+        Saver<ScoringMode, String>(
+            save = { it.name },
+            restore = { raw -> ScoringMode.entries.firstOrNull { it.name == raw } ?: defaultScoringMode }
+        )
+    }
+    var scoringMode by rememberSaveable(initialKey, stateSaver = scoringModeSaver) {
         mutableStateOf(initial?.scoringModeEnum() ?: defaultScoringMode)
     }
     var pointsText by rememberSaveable(initialKey) {
@@ -149,28 +156,28 @@ fun QuizEditorScreen(
     val templateCode = rememberSaveable(initialKey) {
         initial?.templateCode ?: "QG-${Random.nextInt(1000, 9999)}"
     }
-    var answerKey by remember(initialKey) {
+    var answerKey by rememberSaveable(initialKey, stateSaver = UiStateSavers.AnswerKeyMapSaver) {
         mutableStateOf(
             initial?.answerKey?.mapValues { it.value.toList() }
-                ?: (1..60).associate { it.toString() to listOf("A") }
+                ?: (1..UiConfig.ExamBounds.MaxQuestions).associate { it.toString() to listOf("A") }
         )
     }
-    var questionTypes by remember(initialKey) {
+    var questionTypes by rememberSaveable(initialKey, stateSaver = UiStateSavers.StringMapSaver) {
         mutableStateOf(
             initial?.questionTypes?.toMap()
-                ?: (1..60).associate { it.toString() to QuestionType.MULTI_CHOICE.name }
+                ?: (1..UiConfig.ExamBounds.MaxQuestions).associate { it.toString() to QuestionType.MULTI_CHOICE.name }
         )
     }
-    var textAnswerKeys by remember(initialKey) {
+    var textAnswerKeys by rememberSaveable(initialKey, stateSaver = UiStateSavers.StringMapSaver) {
         mutableStateOf(initial?.textAnswerKeys?.toMap() ?: emptyMap())
     }
-    var quizCustomDefs by remember(initialKey) {
+    var quizCustomDefs by rememberSaveable(initialKey, stateSaver = UiStateSavers.CustomTypeDefsMapSaver) {
         mutableStateOf(initial?.customTypeDefs?.toMap() ?: emptyMap())
     }
-    var questionContents by remember(initialKey) {
+    var questionContents by rememberSaveable(initialKey, stateSaver = UiStateSavers.QuestionContentMapSaver) {
         mutableStateOf(initial?.questionContents?.toMap() ?: emptyMap())
     }
-    var lastImportSummary by remember(initialKey) { mutableStateOf<String?>(null) }
+    var lastImportSummary by rememberSaveable(initialKey) { mutableStateOf<String?>(null) }
 
     val mergedCustomDefs = remember(quizCustomDefs, customTypes) {
         val merged = quizCustomDefs.toMutableMap()
@@ -192,7 +199,7 @@ fun QuizEditorScreen(
     }
 
     fun updateQuestionCount(nextCount: Int) {
-        val clamped = nextCount.coerceIn(1, 60)
+        val clamped = nextCount.coerceIn(UiConfig.ExamBounds.MinQuestions, UiConfig.ExamBounds.MaxQuestions)
         questionCount = clamped
         if (activeQuestion > clamped) activeQuestion = clamped
         columnsCount = when {
@@ -271,7 +278,10 @@ fun QuizEditorScreen(
     }
 
     fun buildQuizTemplate(): QuizTemplate {
-        val pts = pointsText.toDoubleOrNull()?.coerceIn(0.25, 100.0) ?: 1.0
+        val pts = pointsText.toDoubleOrNull()?.coerceIn(
+            UiConfig.ExamBounds.MinPoints,
+            UiConfig.ExamBounds.MaxPoints
+        ) ?: UiConfig.ExamBounds.DefaultPoints
         val cleanedTitle = title.trim().ifBlank { "Untitled Exam" }
         val cleanedTypes = QuizTemplate.sanitizeQuestionTypes(
             raw = questionTypes,
@@ -301,7 +311,8 @@ fun QuizEditorScreen(
         return (initial ?: QuizTemplate()).copy(
             title = cleanedTitle,
             schoolName = resolvedSchool.trim(),
-            subject = resolvedSubject.trim(),
+            subject = subjectInput.trim().ifBlank { defaultSubject.trim() },
+            curriculum = curriculumInput.trim().ifBlank { defaultCurriculum.trim() },
             examTime = resolvedExamTime.trim(),
             questionCount = questionCount.toLong(),
             choicesPerQuestion = choicesCount.toLong(),
@@ -323,9 +334,18 @@ fun QuizEditorScreen(
         if (uri != null) {
             onParseExcelIntoDraft(uri, buildQuizTemplate()) { imported ->
                 val u = imported.updatedQuiz
-                questionCount = u.questionCount.toInt().coerceIn(1, 60)
-                choicesCount = u.choicesPerQuestion.toInt().coerceIn(3, 5)
-                columnsCount = u.columnsCount.toInt().coerceIn(1, 3)
+                questionCount = u.questionCount.toInt().coerceIn(
+                    UiConfig.ExamBounds.MinQuestions,
+                    UiConfig.ExamBounds.MaxQuestions
+                )
+                choicesCount = u.choicesPerQuestion.toInt().coerceIn(
+                    UiConfig.ExamBounds.MinChoices,
+                    UiConfig.ExamBounds.MaxChoices
+                )
+                columnsCount = u.columnsCount.toInt().coerceIn(
+                    UiConfig.ExamBounds.MinColumns,
+                    UiConfig.ExamBounds.MaxColumns
+                )
                 questionTypes = u.questionTypes
                 answerKey = u.answerKey
                 textAnswerKeys = u.textAnswerKeys
@@ -402,29 +422,32 @@ fun QuizEditorScreen(
         ) {
             LazyColumn(
                 modifier = Modifier
-                    .widthIn(max = 760.dp)
+                    .widthIn(max = UiConfig.Layout.MaxContentWidth)
                     .fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                contentPadding = PaddingValues(
+                    horizontal = UiConfig.Layout.ScreenHorizontalPadding,
+                    vertical = UiConfig.Spacing.SectionGap
+                ),
+                verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.SectionGap)
             ) {
                 item(key = "header_defaults") {
                     Surface(
                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(UiConfig.Shapes.SubCard),
+                        border = BorderStroke(UiConfig.Borders.Thin, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(horizontal = UiConfig.Spacing.Md, vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
                                 modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Sm)
                             ) {
                                 Icon(
                                     Icons.Rounded.School,
@@ -438,8 +461,12 @@ fun QuizEditorScreen(
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    val summaryParts = listOf(resolvedSchool, resolvedSubject, resolvedExamTime)
-                                        .filter { it.isNotBlank() }
+                                    val summaryParts = listOf(
+                                        resolvedSchool,
+                                        subjectInput,
+                                        curriculumInput,
+                                        resolvedExamTime
+                                    ).filter { it.isNotBlank() }
                                     Text(
                                         text = if (summaryParts.isNotEmpty()) summaryParts.joinToString(" • ") else "-",
                                         style = MaterialTheme.typography.bodySmall,
@@ -466,7 +493,7 @@ fun QuizEditorScreen(
                     ) {
                         OutlinedTextField(
                             value = title,
-                            onValueChange = { if (it.length <= 100) title = it },
+                            onValueChange = { if (it.length <= UiConfig.Inputs.MaxTitleLength) title = it },
                             label = { Text(s.quizTitleLabel) },
                             placeholder = { Text("e.g. Midterm Cell Biology") },
                             singleLine = true,
@@ -481,6 +508,53 @@ fun QuizEditorScreen(
                             singleLine = true,
                             modifier = Modifier.width(96.dp)
                         )
+                    }
+                }
+
+                item(key = "subject_and_curriculum") {
+                    Column(verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Sm)) {
+                        OutlinedTextField(
+                            value = subjectInput,
+                            onValueChange = {
+                                if (it.length <= UiConfig.Inputs.MaxShortNameLength) subjectInput = it
+                            },
+                            label = { Text(s.subjectLabel) },
+                            placeholder = { Text(s.defaultSubjectPlaceholder) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("quiz_subject_input")
+                        )
+                        OutlinedTextField(
+                            value = curriculumInput,
+                            onValueChange = {
+                                if (it.length <= UiConfig.Inputs.MaxCurriculumLength) curriculumInput = it
+                            },
+                            label = { Text(s.curriculumLabel) },
+                            placeholder = { Text(s.curriculumPlaceholder) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("quiz_curriculum_input")
+                        )
+                        Text(
+                            text = s.curriculumPresetsHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Xs),
+                            verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Xxs)
+                        ) {
+                            s.curriculumDefaultPresets.forEachIndexed { idx, preset ->
+                                FilterChip(
+                                    selected = curriculumInput.equals(preset, ignoreCase = true),
+                                    onClick = { curriculumInput = preset },
+                                    label = { Text(preset) },
+                                    modifier = Modifier.testTag("quiz_curriculum_preset_$idx")
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -522,10 +596,10 @@ fun QuizEditorScreen(
                         }
 
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Sm),
+                            verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Xs)
                         ) {
-                            listOf(5, 10, 15, 20, 30, 40, 60).forEach { preset ->
+                            UiConfig.ExamBounds.QuestionPresets.forEach { preset ->
                                 FilterChip(
                                     selected = questionCount == preset,
                                     onClick = { updateQuestionCount(preset) },
@@ -536,35 +610,28 @@ fun QuizEditorScreen(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Md)
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(s.choicesLabel, style = MaterialTheme.typography.labelLarge)
-                                Spacer(Modifier.height(4.dp))
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    FilterChip(
-                                        selected = choicesCount == 3,
-                                        onClick = { choicesCount = 3 },
-                                        label = { Text("A - C") }
-                                    )
-                                    FilterChip(
-                                        selected = choicesCount == 4,
-                                        onClick = { choicesCount = 4 },
-                                        label = { Text("A - D") }
-                                    )
-                                    FilterChip(
-                                        selected = choicesCount == 5,
-                                        onClick = { choicesCount = 5 },
-                                        label = { Text("A - E") }
-                                    )
+                                Spacer(Modifier.height(UiConfig.Spacing.Xxs))
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Xs)) {
+                                    UiConfig.ExamBounds.ChoicePresets.forEach { ch ->
+                                        val endLetter = ('A' + ch - 1)
+                                        FilterChip(
+                                            selected = choicesCount == ch,
+                                            onClick = { choicesCount = ch },
+                                            label = { Text("A - $endLetter") }
+                                        )
+                                    }
                                 }
                             }
 
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(s.columnsLabel, style = MaterialTheme.typography.labelLarge)
-                                Spacer(Modifier.height(4.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    listOf(1, 2, 3).forEach { cols ->
+                                Spacer(Modifier.height(UiConfig.Spacing.Xxs))
+                                Row(horizontalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Xs)) {
+                                    UiConfig.ExamBounds.ColumnPresets.forEach { cols ->
                                         FilterChip(
                                             selected = columnsCount == cols,
                                             onClick = { columnsCount = cols },
@@ -707,15 +774,15 @@ fun QuizEditorScreen(
                                         Text(s.copyAiPromptBtn, style = MaterialTheme.typography.labelMedium)
                                     }
                                     Button(
-                                        onClick = { draftImportLauncher.launch(QUIZ_EDITOR_SPREADSHEET_MIME_TYPES) },
+                                        onClick = { draftImportLauncher.launch(UiConfig.SpreadsheetMimeTypes) },
                                         modifier = Modifier
                                             .minimumInteractiveComponentSize()
                                             .testTag("editor_import_excel_btn"),
-                                        shape = RoundedCornerShape(10.dp),
+                                        shape = RoundedCornerShape(UiConfig.Shapes.ButtonCompact),
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
                                         Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.width(4.dp))
+                                        Spacer(Modifier.width(UiConfig.Spacing.Xxs))
                                         Text(s.importExcelCsvBtn, style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
@@ -1114,38 +1181,38 @@ fun QuizEditorScreen(
                     .padding(14.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedButton(
-                    onClick = { onSave(buildQuizTemplate(), false) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("save_quiz_button"),
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp)
-                ) {
-                    Text(
-                        text = if (initial == null) s.saveAndGenerateTemplate else s.updateTemplate,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Button(
-                    onClick = { onSave(buildQuizTemplate(), true) },
-                    modifier = Modifier
-                        .weight(1.35f)
-                        .height(48.dp)
-                        .testTag("save_and_generate_exam_button"),
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp)
-                ) {
-                    Icon(Icons.Rounded.CheckCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (initial == null) s.saveAndGenerateExam else s.updateAndGenerateExam,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+            OutlinedButton(
+                onClick = { onSave(buildQuizTemplate(), false) },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(UiConfig.Spacing.ButtonHeight)
+                    .testTag("save_quiz_button"),
+                shape = RoundedCornerShape(UiConfig.Shapes.ButtonPrimary),
+                contentPadding = PaddingValues(horizontal = UiConfig.Spacing.Sm)
+            ) {
+                Text(
+                    text = if (initial == null) s.saveAndGenerateTemplate else s.updateTemplate,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Button(
+                onClick = { onSave(buildQuizTemplate(), true) },
+                modifier = Modifier
+                    .weight(1.35f)
+                    .height(UiConfig.Spacing.ButtonHeight)
+                    .testTag("save_and_generate_exam_button"),
+                shape = RoundedCornerShape(UiConfig.Shapes.ButtonPrimary),
+                contentPadding = PaddingValues(horizontal = 10.dp)
+            ) {
+                Icon(Icons.Rounded.CheckCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(UiConfig.Spacing.Xs))
+                Text(
+                    text = if (initial == null) s.saveAndGenerateExam else s.updateAndGenerateExam,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             }
         }
     }

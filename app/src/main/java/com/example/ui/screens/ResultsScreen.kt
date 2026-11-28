@@ -48,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,6 +82,8 @@ import com.example.ui.components.QuizSelectorDropdown
 import com.example.ui.components.ScoreBadge
 import com.example.ui.components.SheetPhotoViewerDialog
 import com.example.ui.components.SyncDialogWindowLayoutDirection
+import com.example.ui.config.UiConfig
+import com.example.ui.config.UiStateSavers
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.EmeraldGrade
 import com.example.ui.theme.RoseError
@@ -104,11 +107,14 @@ fun ResultsScreen(
     modifier: Modifier = Modifier
 ) {
     val s = LocalAppStrings.current
-    var searchQuery by remember { mutableStateOf("") }
-    var filterBySelectedQuiz by remember { mutableStateOf(true) }
-    var filterClassId by remember(selectedClass?.id) { mutableStateOf(selectedClass?.id.orEmpty()) }
-    var inspectingResult by remember { mutableStateOf<ScanResult?>(null) }
-    var deletingResult by remember { mutableStateOf<ScanResult?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var filterBySelectedQuiz by rememberSaveable { mutableStateOf(true) }
+    var filterClassId by rememberSaveable(selectedClass?.id) { mutableStateOf(selectedClass?.id.orEmpty()) }
+    var inspectingResultId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deletingResultId by rememberSaveable { mutableStateOf<String?>(null) }
+    val activeResults = (resultsState as? UiState.Success)?.data.orEmpty()
+    val inspectingResult = inspectingResultId?.let { id -> activeResults.firstOrNull { it.id == id } }
+    val deletingResult = deletingResultId?.let { id -> activeResults.firstOrNull { it.id == id } }
 
     when (resultsState) {
         is UiState.Loading -> {
@@ -139,8 +145,8 @@ fun ResultsScreen(
 
             LazyColumn(
                 modifier = modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                contentPadding = PaddingValues(UiConfig.Layout.ScreenHorizontalPadding),
+                verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.ListGap)
             ) {
                 item(key = "results_header", contentType = "header") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -224,8 +230,8 @@ fun ResultsScreen(
                     ) { res ->
                         ResultRowCard(
                             result = res,
-                            onClick = { inspectingResult = res },
-                            onDelete = { deletingResult = res }
+                            onClick = { inspectingResultId = res.id },
+                            onDelete = { deletingResultId = res.id }
                         )
                     }
                 }
@@ -239,10 +245,10 @@ fun ResultsScreen(
             ResultDetailEditDialog(
                 quiz = parentQuiz,
                 result = res,
-                onDismiss = { inspectingResult = null },
+                onDismiss = { inspectingResultId = null },
                 onSave = { name, code, answers, textAnswers ->
                     onUpdateResult(parentQuiz, res, name, code, answers, textAnswers) {
-                        inspectingResult = null
+                        inspectingResultId = null
                     }
                 }
             )
@@ -251,21 +257,21 @@ fun ResultsScreen(
 
     deletingResult?.let { res ->
         AlertDialog(
-            onDismissRequest = { deletingResult = null },
+            onDismissRequest = { deletingResultId = null },
             title = { Text(s.deleteResultTitle) },
             text = { Text("${res.studentName} (${res.score}/${res.maxScore})") },
             confirmButton = {
                 TextButton(
                     onClick = {
                         onDeleteResult(res)
-                        deletingResult = null
+                        deletingResultId = null
                     }
                 ) {
                     Text(s.delete, color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deletingResult = null }) { Text(s.cancel) }
+                TextButton(onClick = { deletingResultId = null }) { Text(s.cancel) }
             }
         )
     }
@@ -401,16 +407,22 @@ private fun ResultDetailEditDialog(
     onSave: (String, String, Map<Int, List<String>>, Map<Int, String>) -> Unit
 ) {
     val s = LocalAppStrings.current
-    var studentName by remember { mutableStateOf(result.studentName) }
-    var studentCode by remember { mutableStateOf(result.studentCode) }
-    var editableAnswers by remember {
+    var studentName by rememberSaveable(result.id) { mutableStateOf(result.studentName) }
+    var studentCode by rememberSaveable(result.id) { mutableStateOf(result.studentCode) }
+    var editableAnswers by rememberSaveable(
+        result.id,
+        stateSaver = UiStateSavers.IntToStringListMapSaver
+    ) {
         mutableStateOf(
             (1..quiz.questionCount.toInt()).associateWith { q ->
                 result.answers[q.toString()].orEmpty()
             }
         )
     }
-    var editableTextAnswers by remember {
+    var editableTextAnswers by rememberSaveable(
+        result.id,
+        stateSaver = UiStateSavers.IntToStringMapSaver
+    ) {
         mutableStateOf(
             (1..quiz.questionCount.toInt())
                 .mapNotNull { q ->
@@ -425,7 +437,7 @@ private fun ResultDetailEditDialog(
             TemplateExporter.loadSheetBitmap(result.sheetImagePath)
         }
     }
-    var showFullPhoto by remember { mutableStateOf(false) }
+    var showFullPhoto by rememberSaveable(result.id) { mutableStateOf(false) }
 
     val evaluation = remember(quiz, editableAnswers, editableTextAnswers) {
         OmrGrader.grade(quiz, editableAnswers, editableTextAnswers)
@@ -438,16 +450,19 @@ private fun ResultDetailEditDialog(
         SyncDialogWindowLayoutDirection()
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .heightIn(max = 760.dp),
-            shape = RoundedCornerShape(24.dp),
+                .fillMaxWidth(UiConfig.Dialog.WideWidthFraction)
+                .heightIn(max = UiConfig.Dialog.StandardMaxHeight),
+            shape = RoundedCornerShape(UiConfig.Dialog.CornerRadius),
             color = MaterialTheme.colorScheme.surface
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                        .padding(
+                            horizontal = UiConfig.Dialog.HeaderHorizontalPadding,
+                            vertical = UiConfig.Dialog.HeaderVerticalPadding
+                        ),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -564,14 +579,14 @@ private fun ResultDetailEditDialog(
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedTextField(
                                 value = studentName,
-                                onValueChange = { if (it.length <= 80) studentName = it },
+                                onValueChange = { if (it.length <= UiConfig.Inputs.MaxShortNameLength) studentName = it },
                                 label = { Text(s.studentNameRequired) },
                                 singleLine = true,
                                 modifier = Modifier.weight(1.4f)
                             )
                             OutlinedTextField(
                                 value = studentCode,
-                                onValueChange = { if (it.length <= 24) studentCode = it },
+                                onValueChange = { if (it.length <= UiConfig.Inputs.MaxCodeLength) studentCode = it },
                                 label = { Text(s.studentIdLabel) },
                                 singleLine = true,
                                 modifier = Modifier.weight(0.8f)
@@ -707,7 +722,7 @@ private fun ResultDetailEditDialog(
                                     value = editableTextAnswers[qNum].orEmpty(),
                                     onValueChange = { txt ->
                                         editableTextAnswers = editableTextAnswers.toMutableMap().apply {
-                                            if (txt.isBlank()) remove(qNum) else put(qNum, txt.take(180))
+                                            if (txt.isBlank()) remove(qNum) else put(qNum, txt.take(UiConfig.Inputs.MaxTextAnswerLength))
                                         }
                                     },
                                     label = { Text(s.typeStudentTextAnswer) },
@@ -720,7 +735,7 @@ private fun ResultDetailEditDialog(
                 }
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Row(modifier = Modifier.padding(16.dp)) {
+                Row(modifier = Modifier.padding(UiConfig.Spacing.Lg)) {
                     Button(
                         onClick = {
                             onSave(
@@ -732,8 +747,8 @@ private fun ResultDetailEditDialog(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp),
-                        shape = RoundedCornerShape(14.dp)
+                            .height(UiConfig.Spacing.ButtonHeight),
+                        shape = RoundedCornerShape(UiConfig.Shapes.ButtonPrimary)
                     ) {
                         Text("${s.saveCorrections} (${evaluation.score}/${evaluation.maxScore})")
                     }

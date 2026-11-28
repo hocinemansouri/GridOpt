@@ -421,6 +421,30 @@ class AppStrings(
     val omrPresetShowAll: String get() = if (isArabic) "إظهار الكل" else "Show All"
     val omrPresetMinimal: String get() = if (isArabic) "مضغوط (دوائر فقط)" else "Minimal (Grid Only)"
     val omrLivePreviewTitle: String get() = if (isArabic) "معاينة ورقة OMR المباشرة" else "Live OMR Sheet Preview"
+
+    // Batch Processing Mode (Sequential Camera & Photo Queue -> Analytics)
+    val singleReviewModeLabel: String get() = if (isArabic) "ورقة واحدة" else "Single Sheet"
+    val batchModeLabel: String get() = if (isArabic) "مسح متتابع (دفعة)" else "Batch Mode"
+    val batchModeSubtitle: String get() = if (isArabic) "التقط أوراقاً متعددة بالتتابع وأرسلها للتحليلات دفعة واحدة" else "Scan sheets in sequence & queue for analytics"
+    val batchQueueTitle: String get() = if (isArabic) "قائمة انتظار الدفعة" else "Batch Processing Queue"
+    val batchQueuedStatus: String get() = if (isArabic) "بالانتظار" else "Queued"
+    val batchProcessingStatus: String get() = if (isArabic) "جاري التحليل..." else "Processing..."
+    val batchReadyStatus: String get() = if (isArabic) "جاهز" else "Ready"
+    val batchNeedsCheckStatus: String get() = if (isArabic) "يحتاج مراجعة" else "Verify"
+    val batchFailedStatus: String get() = if (isArabic) "تعذّر القفل" else "Failed"
+    val sendBatchToAnalyticsFormat: String get() = if (isArabic) "إرسال إلى النتائج والتحليلات (%d)" else "Queue to Analytics (%d)"
+    val clearBatchQueueBtn: String get() = if (isArabic) "مسح الدفعة" else "Clear"
+    val batchQueuedCaptureFormat: String get() = if (isArabic) "تمت إضافة الورقة #%d للدفعة" else "Queued sheet #%d"
+    val swapSheetPrompt: String get() = if (isArabic) "بدّل الورقة للمسح التالي" else "Swap to next sheet"
+    val batchCapturedFlashFormat: String get() = if (isArabic) "تم الالتقاط #%d • بدّل الورقة" else "Captured #%d • Swap sheet"
+    val importBatchPhotosLabel: String get() = if (isArabic) "استيراد صور" else "Import Batch"
+    val autoAssignRosterLabel: String get() = if (isArabic) "تعيين الطلبة تلقائياً" else "Auto-assign roster"
+    val updateQueuedSheetBtn: String get() = if (isArabic) "تحديث في قائمة الانتظار" else "Update Queued Sheet"
+    val inspectSheetAction: String get() = if (isArabic) "مراجعة الورقة" else "Review sheet"
+    val removeFromQueueDesc: String get() = if (isArabic) "إزالة من الدفعة" else "Remove from queue"
+    val batchEmptyHint: String get() = if (isArabic) "وجّه الكاميرا نحو الورقة الأولى أو استورد عدة صور لبدء طابور الدفعة." else "Point camera at Sheet #1 or import multiple photos to start queuing."
+    val pendingBatchBannerFormat: String get() = if (isArabic) localizedDigits("توجد %d ورقة مصححة في طابور المسح المتتابع بانتظار المزامنة مع التحليلات.") else "%d scanned sheet(s) queued in Batch Mode ready to sync into Analytics."
+    val syncBatchNowBtn: String get() = if (isArabic) "مزامنة (%d)" else "Sync Batch (%d)"
 }
 
 val EnStrings = AppStrings(

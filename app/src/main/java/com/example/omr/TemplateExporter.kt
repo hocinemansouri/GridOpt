@@ -147,8 +147,16 @@ object TemplateExporter {
         fun toX(u: Float) = frame.left + u * fw
         fun toY(v: Float) = frame.top + v * fh
 
-        val hasArabicInSpec = listOf(spec.schoolName, spec.title, spec.subject, spec.examTime)
-            .any { txt -> txt.any { ch -> ch in '\u0600'..'\u06FF' } }
+        val hasArabicInSpec = listOf(
+            spec.schoolName,
+            spec.title,
+            spec.subject,
+            spec.examTime,
+            spec.customTitleLabel,
+            spec.customNameLabel,
+            spec.customIdLabel,
+            spec.customScoreLabel
+        ).any { txt -> txt.any { ch -> ch in '\u0600'..'\u06FF' } }
 
         val omrExamTime = if (hasArabicInSpec) {
             when (spec.examTime.trim().lowercase(Locale.US)) {

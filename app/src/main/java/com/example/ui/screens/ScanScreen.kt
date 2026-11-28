@@ -82,6 +82,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,8 +92,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -115,22 +118,31 @@ import com.example.omr.OmrScannerEngine
 import com.example.omr.OmrStabilityTracker
 import com.example.omr.QuestionGradeStatus
 import com.example.omr.ScanStatus
+import com.example.omr.SheetCorners
 import com.example.omr.SheetSpec
+import com.example.ui.BatchScanQueueItem
 import com.example.ui.PendingScanReview
+import com.example.ui.components.BatchQueueTrayCard
 import com.example.ui.components.BubbleToggleChip
 import com.example.ui.components.ConfidenceBadge
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.QuestionTypePill
 import com.example.ui.components.QuizSelectorDropdown
+import com.example.ui.components.ScanModeToggleBar
 import com.example.ui.components.ScoreBadge
 import com.example.ui.components.SheetPhotoViewerDialog
 import com.example.ui.components.SyncDialogWindowLayoutDirection
+import com.example.ui.config.UiConfig
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.EmeraldGrade
+import com.example.ui.theme.OpticalTeal
 import com.example.ui.theme.OpticalTealBright
 import com.example.ui.theme.RoseError
+import kotlinx.coroutines.delay
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.hypot
+import kotlin.math.min
 
 private data class LockedYFrameSnapshot(
     val yBytes: ByteArray,
@@ -151,14 +163,27 @@ fun ScanScreen(
     existingResults: List<ScanResult> = emptyList(),
     pendingReview: PendingScanReview?,
     isBusy: Boolean,
+    isBatchMode: Boolean = false,
+    batchAutoAssignRoster: Boolean = true,
+    batchQueue: List<BatchScanQueueItem> = emptyList(),
+    lastBatchCapturedSeq: Int = 0,
     onSelectQuiz: (String) -> Unit,
     onSelectClass: (String?) -> Unit = {},
     onSelectRosterStudent: (String?) -> Unit = {},
     onNavigateToQuizzes: () -> Unit,
     onProcessBitmap: (Bitmap, QuizTemplate) -> Unit,
     onProcessPhotoUri: (Uri, QuizTemplate) -> Unit = { _, _ -> },
+    onProcessBatchPhotoUris: (List<Uri>, QuizTemplate) -> Unit = { _, _ -> },
     onLiveFrameLocked: (QuizTemplate, OmrScanOutput, Bitmap?) -> Unit,
+    onBatchLiveFrameLocked: (QuizTemplate, OmrScanOutput, Bitmap?) -> Unit = { _, _, _ -> },
     onRunSampleScan: (QuizTemplate) -> Unit,
+    onRunBatchSampleScan: (QuizTemplate) -> Unit = {},
+    onSetBatchMode: (Boolean) -> Unit = {},
+    onToggleBatchAutoAssignRoster: (Boolean) -> Unit = {},
+    onInspectBatchItem: (String) -> Unit = {},
+    onRemoveBatchItem: (String) -> Unit = {},
+    onClearBatchQueue: () -> Unit = {},
+    onCommitBatchToAnalytics: () -> Unit = {},
     onTogglePendingAnswer: (Int, String) -> Unit,
     onUpdateTextAnswer: (Int, String) -> Unit,
     onUpdateStudentInfo: (String, String) -> Unit,
@@ -192,6 +217,15 @@ fun ScanScreen(
         }
     }
 
+    val batchPhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(UiConfig.Scanner.BatchMaxMultiSelectPhotos)
+    ) { uris ->
+        val quiz = selectedQuiz ?: return@rememberLauncherForActivityResult
+        if (uris.isNotEmpty()) {
+            onProcessBatchPhotoUris(uris, quiz)
+        }
+    }
+
     if (quizzes.isEmpty() || selectedQuiz == null) {
         Box(modifier = modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
             EmptyStateCard(
@@ -210,7 +244,7 @@ fun ScanScreen(
 
     // Live camera state is isolated inside LiveCameraCard to prevent 30fps screen-wide recompositions.
 
-    var showPreScanStudentPicker by remember { mutableStateOf(false) }
+    var showPreScanStudentPicker by rememberSaveable { mutableStateOf(false) }
     var classDropdownExpanded by remember { mutableStateOf(false) }
     val gradedStudentIdsForQuiz = remember(existingResults, selectedQuiz.id) {
         existingResults
@@ -228,13 +262,22 @@ fun ScanScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = UiConfig.Layout.ScreenHorizontalPadding, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Sm)
     ) {
         QuizSelectorDropdown(
             quizzes = quizzes,
             selectedQuiz = selectedQuiz,
             onSelectQuiz = onSelectQuiz
+        )
+
+        ScanModeToggleBar(
+            isBatchMode = isBatchMode,
+            autoAssignRoster = batchAutoAssignRoster,
+            hasRoster = classes.isNotEmpty() || students.isNotEmpty(),
+            queueCount = batchQueue.size,
+            onSetBatchMode = onSetBatchMode,
+            onToggleAutoAssignRoster = onToggleBatchAutoAssignRoster
         )
 
         if (classes.isNotEmpty() || students.isNotEmpty()) {
@@ -323,8 +366,16 @@ fun ScanScreen(
             hasCameraPermission = hasCameraPermission,
             isReviewOpen = pendingReview != null,
             isBusy = isBusy,
+            isBatchMode = isBatchMode,
+            lastBatchCapturedSeq = lastBatchCapturedSeq,
             onRequestCameraPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
-            onLiveFrameLocked = onLiveFrameLocked,
+            onLiveFrameLocked = { quiz, scanOut, bmp ->
+                if (isBatchMode) {
+                    onBatchLiveFrameLocked(quiz, scanOut, bmp)
+                } else {
+                    onLiveFrameLocked(quiz, scanOut, bmp)
+                }
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
@@ -336,9 +387,12 @@ fun ScanScreen(
         ) {
             OutlinedButton(
                 onClick = {
-                    photoPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
+                    val req = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    if (isBatchMode) {
+                        batchPhotoPickerLauncher.launch(req)
+                    } else {
+                        photoPickerLauncher.launch(req)
+                    }
                 },
                 modifier = Modifier
                     .weight(1f)
@@ -348,11 +402,14 @@ fun ScanScreen(
             ) {
                 Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(s.importPhoto, maxLines = 1)
+                Text(if (isBatchMode) s.importBatchPhotosLabel else s.importPhoto, maxLines = 1)
             }
 
             OutlinedButton(
-                onClick = { onRunSampleScan(selectedQuiz) },
+                onClick = {
+                    if (isBatchMode) onRunBatchSampleScan(selectedQuiz)
+                    else onRunSampleScan(selectedQuiz)
+                },
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
@@ -363,6 +420,17 @@ fun ScanScreen(
                 Spacer(Modifier.width(6.dp))
                 Text(s.testSheetCv, maxLines = 1)
             }
+        }
+
+        if (isBatchMode || batchQueue.isNotEmpty()) {
+            BatchQueueTrayCard(
+                queueItems = batchQueue,
+                isBusy = isBusy,
+                onInspectItem = onInspectBatchItem,
+                onRemoveItem = onRemoveBatchItem,
+                onClearQueue = onClearBatchQueue,
+                onCommitBatchToAnalytics = onCommitBatchToAnalytics
+            )
         }
     }
 
@@ -405,25 +473,46 @@ private fun LiveCameraCard(
     hasCameraPermission: Boolean,
     isReviewOpen: Boolean,
     isBusy: Boolean,
+    isBatchMode: Boolean,
+    lastBatchCapturedSeq: Int,
     onRequestCameraPermission: () -> Unit,
     onLiveFrameLocked: (QuizTemplate, OmrScanOutput, Bitmap?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val s = LocalAppStrings.current
+    val haptic = LocalHapticFeedback.current
     var liveOverlay by remember { mutableStateOf<OmrScanOutput?>(null) }
-    var autoCaptureEnabled by remember { mutableStateOf(true) }
-    var torchEnabled by remember { mutableStateOf(false) }
+    var autoCaptureEnabled by rememberSaveable { mutableStateOf(true) }
+    var torchEnabled by rememberSaveable { mutableStateOf(false) }
     var captureTriggered by remember { mutableStateOf(false) }
     var captureCooldownUntilMs by remember { mutableLongStateOf(0L) }
     var wasReviewOpen by remember { mutableStateOf(false) }
-    val stabilityTracker = remember(selectedQuiz.id) { OmrStabilityTracker(requiredFrames = 3) }
+    var awaitingSheetSwap by remember { mutableStateOf(false) }
+    var lastCapturedCorners by remember { mutableStateOf<SheetCorners?>(null) }
+    var swapAbsentFrames by remember { mutableStateOf(0) }
+    var batchFlashSeq by remember { mutableStateOf<Int?>(null) }
+    val stabilityTracker = remember(selectedQuiz.id) {
+        OmrStabilityTracker(requiredFrames = UiConfig.Scanner.BatchStabilityFramesRequired)
+    }
     val latestLockedFrameRef = remember { AtomicReference<LockedYFrameSnapshot?>(null) }
 
-    LaunchedEffect(selectedQuiz.id) {
+    LaunchedEffect(selectedQuiz.id, isBatchMode) {
         stabilityTracker.reset()
         liveOverlay = null
         latestLockedFrameRef.set(null)
         captureTriggered = false
+        awaitingSheetSwap = false
+        lastCapturedCorners = null
+        swapAbsentFrames = 0
+    }
+
+    LaunchedEffect(lastBatchCapturedSeq) {
+        if (isBatchMode && lastBatchCapturedSeq > 0) {
+            batchFlashSeq = lastBatchCapturedSeq
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            delay(UiConfig.Scanner.BatchFlashBannerDurationMs)
+            batchFlashSeq = null
+        }
     }
 
     LaunchedEffect(isReviewOpen, isBusy) {
@@ -431,12 +520,12 @@ private fun LiveCameraCard(
             wasReviewOpen = true
         } else if (wasReviewOpen) {
             wasReviewOpen = false
-            captureCooldownUntilMs = SystemClock.elapsedRealtime() + 1400L
+            captureCooldownUntilMs = SystemClock.elapsedRealtime() + UiConfig.Scanner.SingleReviewCooldownMs
             stabilityTracker.reset()
             latestLockedFrameRef.set(null)
             liveOverlay = null
         }
-        if (!isBusy && !isReviewOpen) {
+        if ((!isBusy || isBatchMode) && !isReviewOpen) {
             captureTriggered = false
         }
     }
@@ -452,26 +541,65 @@ private fun LiveCameraCard(
                 .background(Color(0xFF090E1A))
         ) {
             if (hasCameraPermission) {
-                val isAnalyzerPaused = isReviewOpen || isBusy || captureTriggered
+                val isAnalyzerPaused = isReviewOpen || (!isBatchMode && (isBusy || captureTriggered))
                 OmrCameraPreview(
                     quiz = selectedQuiz,
                     torchEnabled = torchEnabled,
                     paused = isAnalyzerPaused,
                     onAnalysisResult = { out, snapshot ->
-                        if (isReviewOpen || isBusy || captureTriggered) return@OmrCameraPreview
+                        if (isAnalyzerPaused) return@OmrCameraPreview
                         liveOverlay = out
                         if (snapshot != null) {
                             latestLockedFrameRef.set(snapshot)
                         }
+                        if (isBatchMode && awaitingSheetSwap) {
+                            val prev = lastCapturedCorners
+                            val cur = out.corners
+                            if (out.status != ScanStatus.LOCKED_AND_GRADED || cur == null) {
+                                swapAbsentFrames++
+                                if (swapAbsentFrames >= UiConfig.Scanner.BatchSwapAbsentFramesRequired) {
+                                    awaitingSheetSwap = false
+                                    swapAbsentFrames = 0
+                                    lastCapturedCorners = null
+                                }
+                            } else if (prev != null) {
+                                swapAbsentFrames = 0
+                                val minDim = min(out.imageWidth, out.imageHeight).coerceAtLeast(1).toFloat()
+                                val shift = maxOf(
+                                    hypot(cur.topLeft.x - prev.topLeft.x, cur.topLeft.y - prev.topLeft.y),
+                                    hypot(cur.topRight.x - prev.topRight.x, cur.topRight.y - prev.topRight.y),
+                                    hypot(cur.bottomLeft.x - prev.bottomLeft.x, cur.bottomLeft.y - prev.bottomLeft.y),
+                                    hypot(cur.bottomRight.x - prev.bottomRight.x, cur.bottomRight.y - prev.bottomRight.y)
+                                )
+                                if ((shift / minDim) >= UiConfig.Scanner.BatchSameSheetShiftThreshold) {
+                                    awaitingSheetSwap = false
+                                    lastCapturedCorners = null
+                                }
+                            }
+                            if (awaitingSheetSwap) {
+                                stabilityTracker.reset()
+                                return@OmrCameraPreview
+                            }
+                        }
+
                         if (autoCaptureEnabled && SystemClock.elapsedRealtime() >= captureCooldownUntilMs) {
                             val stability = stabilityTracker.update(out)
                             if (stability.readyToCapture) {
                                 val snap = latestLockedFrameRef.getAndSet(null)
                                 if (snap != null) {
-                                    captureTriggered = true
                                     val bmp = OmrScannerEngine.yBytesToBitmap(
                                         snap.yBytes, snap.width, snap.height, snap.rowStride, snap.rotationDegrees
                                     )
+                                    if (isBatchMode) {
+                                        captureCooldownUntilMs =
+                                            SystemClock.elapsedRealtime() + UiConfig.Scanner.BatchCaptureCooldownMs
+                                        lastCapturedCorners = out.corners
+                                        awaitingSheetSwap = true
+                                        swapAbsentFrames = 0
+                                        stabilityTracker.reset()
+                                    } else {
+                                        captureTriggered = true
+                                    }
                                     onLiveFrameLocked(selectedQuiz, out, bmp)
                                 }
                             }
@@ -494,9 +622,10 @@ private fun LiveCameraCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val (pillText, pillColor) = when (liveOverlay?.status) {
-                        ScanStatus.LOCKED_AND_GRADED -> s.fourCornersLocked to EmeraldGrade
-                        ScanStatus.PARTIAL_MARKERS -> s.alignFourCorners to AmberWarn
+                    val (pillText, pillColor) = when {
+                        isBatchMode && awaitingSheetSwap -> s.swapSheetPrompt to OpticalTeal
+                        liveOverlay?.status == ScanStatus.LOCKED_AND_GRADED -> s.fourCornersLocked to EmeraldGrade
+                        liveOverlay?.status == ScanStatus.PARTIAL_MARKERS -> s.alignFourCorners to AmberWarn
                         else -> s.pointCameraPrompt to Color(0xFF334155)
                     }
                     Surface(
@@ -525,6 +654,35 @@ private fun LiveCameraCard(
                     }
                 }
 
+                if (batchFlashSeq != null) {
+                    Surface(
+                        color = EmeraldGrade.copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(99.dp),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = s.formatText(s.batchCapturedFlashFormat, batchFlashSeq),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -544,16 +702,24 @@ private fun LiveCameraCard(
                         onClick = {
                             val current = liveOverlay
                             val snap = latestLockedFrameRef.getAndSet(null)
-                            if (current != null && current.status == ScanStatus.LOCKED_AND_GRADED && snap != null && !captureTriggered) {
-                                captureTriggered = true
+                            if (current != null && current.status == ScanStatus.LOCKED_AND_GRADED && snap != null && (isBatchMode || !captureTriggered)) {
                                 stabilityTracker.reset()
                                 val bmp = OmrScannerEngine.yBytesToBitmap(
                                     snap.yBytes, snap.width, snap.height, snap.rowStride, snap.rotationDegrees
                                 )
+                                if (isBatchMode) {
+                                    captureCooldownUntilMs =
+                                        SystemClock.elapsedRealtime() + UiConfig.Scanner.BatchCaptureCooldownMs
+                                    lastCapturedCorners = current.corners
+                                    awaitingSheetSwap = true
+                                    swapAbsentFrames = 0
+                                } else {
+                                    captureTriggered = true
+                                }
                                 onLiveFrameLocked(selectedQuiz, current, bmp)
                             }
                         },
-                        enabled = liveOverlay?.status == ScanStatus.LOCKED_AND_GRADED && !isBusy && !captureTriggered,
+                        enabled = liveOverlay?.status == ScanStatus.LOCKED_AND_GRADED && (isBatchMode || (!isBusy && !captureTriggered)),
                         shape = CircleShape,
                         modifier = Modifier.testTag("manual_capture_button")
                     ) {
@@ -598,7 +764,7 @@ private fun LiveCameraCard(
                 }
             }
 
-            if (isBusy) {
+            if (isBusy && !isBatchMode) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -825,9 +991,9 @@ private fun ScanReviewDialog(
     onDismiss: () -> Unit
 ) {
     val s = LocalAppStrings.current
-    var showOverlayOnThumb by remember { mutableStateOf(true) }
-    var showFullPhotoViewer by remember { mutableStateOf(false) }
-    var showStudentPicker by remember { mutableStateOf(false) }
+    var showOverlayOnThumb by rememberSaveable(review.quiz.id) { mutableStateOf(true) }
+    var showFullPhotoViewer by rememberSaveable(review.quiz.id) { mutableStateOf(false) }
+    var showStudentPicker by rememberSaveable(review.quiz.id) { mutableStateOf(false) }
     var reviewClassMenuExpanded by remember { mutableStateOf(false) }
 
     val evaluation = remember(review.quiz, review.editableAnswers, review.editableTextAnswers) {
@@ -849,16 +1015,19 @@ private fun ScanReviewDialog(
         SyncDialogWindowLayoutDirection()
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .heightIn(max = 780.dp),
-            shape = RoundedCornerShape(24.dp),
+                .fillMaxWidth(UiConfig.Dialog.WideWidthFraction)
+                .heightIn(max = UiConfig.Dialog.ViewerMaxHeight),
+            shape = RoundedCornerShape(UiConfig.Dialog.CornerRadius),
             color = MaterialTheme.colorScheme.surface
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                        .padding(
+                            horizontal = UiConfig.Dialog.HeaderHorizontalPadding,
+                            vertical = UiConfig.Dialog.HeaderVerticalPadding
+                        ),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1125,7 +1294,7 @@ private fun ScanReviewDialog(
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedTextField(
                                 value = review.studentName,
-                                onValueChange = { if (it.length <= 80) onUpdateStudentInfo(it, review.studentCode) },
+                                onValueChange = { if (it.length <= UiConfig.Inputs.MaxShortNameLength) onUpdateStudentInfo(it, review.studentCode) },
                                 label = { Text(s.studentNameRequired) },
                                 placeholder = { Text("e.g. Nadia Benali") },
                                 singleLine = true,
@@ -1135,7 +1304,7 @@ private fun ScanReviewDialog(
                             )
                             OutlinedTextField(
                                 value = review.studentCode,
-                                onValueChange = { if (it.length <= 24) onUpdateStudentInfo(review.studentName, it) },
+                                onValueChange = { if (it.length <= UiConfig.Inputs.MaxCodeLength) onUpdateStudentInfo(review.studentName, it) },
                                 label = { Text(s.studentIdLabel) },
                                 placeholder = { Text("1042") },
                                 singleLine = true,
@@ -1329,7 +1498,7 @@ private fun ScanReviewDialog(
                     ) {
                         Icon(Icons.Rounded.CheckCircle, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text(s.saveResultLocally)
+                        Text(if (review.batchItemId != null) s.updateQueuedSheetBtn else s.saveResultLocally)
                     }
                 }
             }
@@ -1374,8 +1543,8 @@ private fun RosterStudentPickerDialog(
     onDismiss: () -> Unit
 ) {
     val s = LocalAppStrings.current
-    var activeClassFilterId by remember(initialClassId) { mutableStateOf(initialClassId) }
-    var search by remember { mutableStateOf("") }
+    var activeClassFilterId by rememberSaveable(initialClassId) { mutableStateOf(initialClassId) }
+    var search by rememberSaveable(initialClassId) { mutableStateOf("") }
 
     val filtered = remember(students, activeClassFilterId, search) {
         val q = search.trim().lowercase()
@@ -1396,9 +1565,9 @@ private fun RosterStudentPickerDialog(
         SyncDialogWindowLayoutDirection()
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .heightIn(max = 700.dp),
-            shape = RoundedCornerShape(24.dp),
+                .fillMaxWidth(UiConfig.Dialog.StandardWidthFraction)
+                .heightIn(max = UiConfig.Dialog.MediumMaxHeight),
+            shape = RoundedCornerShape(UiConfig.Dialog.CornerRadius),
             color = MaterialTheme.colorScheme.surface
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

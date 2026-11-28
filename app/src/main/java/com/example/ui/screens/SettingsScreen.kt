@@ -65,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -91,6 +92,7 @@ import com.example.server.HostServerState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.QuestionTypePill
 import com.example.ui.components.SyncDialogWindowLayoutDirection
+import com.example.ui.config.UiConfig
 import com.example.ui.theme.EmeraldGrade
 import com.example.ui.theme.JetBrainsMonoFamily
 
@@ -104,6 +106,7 @@ fun SettingsScreen(
     defaultPointsPerQuestion: Double,
     defaultSchoolName: String,
     defaultSubject: String,
+    defaultCurriculum: String = "",
     defaultExamTime: String,
     examTimePresets: List<String> = emptyList(),
     customTypes: List<CustomQuestionType>,
@@ -114,7 +117,7 @@ fun SettingsScreen(
     onSetArabicNumeralStyle: (ArabicNumeralStyle) -> Unit = {},
     onSetThemeMode: (AppThemeMode) -> Unit,
     onUpdateDefaults: (ScoringMode, Double) -> Unit,
-    onUpdateExamDefaults: (String, String, String) -> Unit,
+    onUpdateExamDefaults: (String, String, String, String) -> Unit,
     onAddExamTimePreset: (String) -> Unit = {},
     onRemoveExamTimePreset: (String) -> Unit = {},
     onResetExamTimePresets: () -> Unit = {},
@@ -129,32 +132,66 @@ fun SettingsScreen(
 ) {
     val s = LocalAppStrings.current
     val context = LocalContext.current
-    var showCreateDialog by remember { mutableStateOf(false) }
-    var editingCustomType by remember { mutableStateOf<CustomQuestionType?>(null) }
-    var deleteConfirmType by remember { mutableStateOf<CustomQuestionType?>(null) }
-    var pointsInput by remember(defaultPointsPerQuestion) {
-        mutableStateOf(defaultPointsPerQuestion.toString())
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var editingCustomTypeId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteConfirmTypeId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    var pointsInput by rememberSaveable { mutableStateOf(defaultPointsPerQuestion.toString()) }
+    LaunchedEffect(defaultPointsPerQuestion) {
+        if (pointsInput.toDoubleOrNull() != defaultPointsPerQuestion && !pointsInput.endsWith('.')) {
+            pointsInput = defaultPointsPerQuestion.toString()
+        }
     }
-    var schoolInput by remember(defaultSchoolName) { mutableStateOf(defaultSchoolName) }
-    var subjectInput by remember(defaultSubject) { mutableStateOf(defaultSubject) }
-    var examTimeInput by remember(defaultExamTime) { mutableStateOf(defaultExamTime) }
-    var portInput by rememberSaveable(hostState.port) { mutableStateOf(hostState.port.toString()) }
-    var pinEnabled by rememberSaveable(hostState.pinEnabled) { mutableStateOf(hostState.pinEnabled) }
-    var pinCode by rememberSaveable(hostState.pinCode) { mutableStateOf(hostState.pinCode) }
+
+    var schoolInput by rememberSaveable { mutableStateOf(defaultSchoolName) }
+    LaunchedEffect(defaultSchoolName) {
+        if (schoolInput != defaultSchoolName) schoolInput = defaultSchoolName
+    }
+
+    var subjectInput by rememberSaveable { mutableStateOf(defaultSubject) }
+    LaunchedEffect(defaultSubject) {
+        if (subjectInput != defaultSubject) subjectInput = defaultSubject
+    }
+
+    var curriculumInput by rememberSaveable { mutableStateOf(defaultCurriculum) }
+    LaunchedEffect(defaultCurriculum) {
+        if (curriculumInput != defaultCurriculum) curriculumInput = defaultCurriculum
+    }
+
+    var examTimeInput by rememberSaveable { mutableStateOf(defaultExamTime) }
+    LaunchedEffect(defaultExamTime) {
+        if (examTimeInput != defaultExamTime) examTimeInput = defaultExamTime
+    }
+
+    var portInput by rememberSaveable { mutableStateOf(hostState.port.toString()) }
+    LaunchedEffect(hostState.port) {
+        if (portInput != hostState.port.toString()) portInput = hostState.port.toString()
+    }
+    var pinEnabled by rememberSaveable { mutableStateOf(hostState.pinEnabled) }
+    LaunchedEffect(hostState.pinEnabled) {
+        if (pinEnabled != hostState.pinEnabled) pinEnabled = hostState.pinEnabled
+    }
+    var pinCode by rememberSaveable { mutableStateOf(hostState.pinCode) }
+    LaunchedEffect(hostState.pinCode) {
+        if (pinCode != hostState.pinCode) pinCode = hostState.pinCode
+    }
+
+    val editingCustomType = editingCustomTypeId?.let { id -> customTypes.firstOrNull { it.id == id } }
+    val deleteConfirmType = deleteConfirmTypeId?.let { id -> customTypes.firstOrNull { it.id == id } }
 
     val primaryLan = remember(hostState.interfaces) {
         hostState.interfaces.firstOrNull { !it.isLoopback } ?: hostState.interfaces.firstOrNull()
     }
     val primaryUrl = remember(primaryLan, hostState.boundPort, hostState.isRunning, portInput) {
         val ip = primaryLan?.ipAddress ?: "127.0.0.1"
-        val port = if (hostState.isRunning) hostState.boundPort else (portInput.toIntOrNull() ?: 8080)
+        val port = if (hostState.isRunning) hostState.boundPort else (portInput.toIntOrNull() ?: UiConfig.Host.DefaultPort)
         "http://$ip:$port"
     }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(UiConfig.Layout.ScreenHorizontalPadding),
+        verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.SectionGap)
     ) {
         item {
             Column {
@@ -547,9 +584,9 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = schoolInput,
                         onValueChange = { txt ->
-                            if (txt.length <= 80) {
+                            if (txt.length <= UiConfig.Inputs.MaxShortNameLength) {
                                 schoolInput = txt
-                                onUpdateExamDefaults(txt, subjectInput, examTimeInput)
+                                onUpdateExamDefaults(txt, subjectInput, examTimeInput, curriculumInput)
                             }
                         },
                         label = { Text(s.schoolNameLabel) },
@@ -563,9 +600,9 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = subjectInput,
                         onValueChange = { txt ->
-                            if (txt.length <= 80) {
+                            if (txt.length <= UiConfig.Inputs.MaxShortNameLength) {
                                 subjectInput = txt
-                                onUpdateExamDefaults(schoolInput, txt, examTimeInput)
+                                onUpdateExamDefaults(schoolInput, txt, examTimeInput, curriculumInput)
                             }
                         },
                         label = { Text(s.defaultSubjectLabel) },
@@ -576,17 +613,55 @@ fun SettingsScreen(
                             .testTag("settings_default_subject_input")
                     )
 
+                    OutlinedTextField(
+                        value = curriculumInput,
+                        onValueChange = { txt ->
+                            if (txt.length <= UiConfig.Inputs.MaxCurriculumLength) {
+                                curriculumInput = txt
+                                onUpdateExamDefaults(schoolInput, subjectInput, examTimeInput, txt)
+                            }
+                        },
+                        label = { Text(s.curriculumLabel) },
+                        placeholder = { Text(s.curriculumPlaceholder) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_curriculum_input")
+                    )
+
+                    Text(
+                        text = s.curriculumPresetsHint,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Sm),
+                        verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Xs)
+                    ) {
+                        s.curriculumDefaultPresets.forEachIndexed { idx, preset ->
+                            FilterChip(
+                                selected = curriculumInput.trim().equals(preset, ignoreCase = true),
+                                onClick = {
+                                    curriculumInput = preset
+                                    onUpdateExamDefaults(schoolInput, subjectInput, examTimeInput, preset)
+                                },
+                                label = { Text(preset) },
+                                modifier = Modifier.testTag("settings_curriculum_preset_$idx")
+                            )
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Sm),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedTextField(
                             value = examTimeInput,
                             onValueChange = { txt ->
-                                if (txt.length <= 40) {
+                                if (txt.length <= UiConfig.Inputs.MaxExamTimeLength) {
                                     examTimeInput = txt
-                                    onUpdateExamDefaults(schoolInput, subjectInput, txt)
+                                    onUpdateExamDefaults(schoolInput, subjectInput, txt, curriculumInput)
                                 }
                             },
                             label = { Text(s.examTimeLabel) },
@@ -601,7 +676,7 @@ fun SettingsScreen(
                         FilledTonalButton(
                             onClick = { onAddExamTimePreset(trimmedTime) },
                             enabled = trimmedTime.isNotEmpty() && !effectivePresets.contains(trimmedTime),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(UiConfig.Shapes.ButtonSecondary),
                             modifier = Modifier
                                 .height(54.dp)
                                 .testTag("settings_add_exam_time_preset_btn")
@@ -632,15 +707,15 @@ fun SettingsScreen(
                     }
 
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Sm),
+                        verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Xs)
                     ) {
                         examTimePresets.forEach { preset ->
                             FilterChip(
                                 selected = examTimeInput.trim() == preset,
                                 onClick = {
                                     examTimeInput = preset
-                                    onUpdateExamDefaults(schoolInput, subjectInput, preset)
+                                    onUpdateExamDefaults(schoolInput, subjectInput, preset, curriculumInput)
                                 },
                                 label = { Text(s.localizedDigits(preset)) },
                                 trailingIcon = {
@@ -696,7 +771,9 @@ fun SettingsScreen(
                         value = pointsInput,
                         onValueChange = { txt ->
                             pointsInput = txt
-                            txt.toDoubleOrNull()?.takeIf { it in 0.25..100.0 }?.let { validPts ->
+                            txt.toDoubleOrNull()?.takeIf {
+                                it in UiConfig.ExamBounds.MinPoints..UiConfig.ExamBounds.MaxPoints
+                            }?.let { validPts ->
                                 onUpdateDefaults(defaultScoringMode, validPts)
                             }
                         },
@@ -843,13 +920,13 @@ fun SettingsScreen(
 
                         Row {
                             IconButton(
-                                onClick = { editingCustomType = customType },
+                                onClick = { editingCustomTypeId = customType.id },
                                 modifier = Modifier.testTag("edit_custom_type_${customType.id}")
                             ) {
                                 Icon(Icons.Rounded.Edit, contentDescription = s.editCustomType)
                             }
                             IconButton(
-                                onClick = { deleteConfirmType = customType },
+                                onClick = { deleteConfirmTypeId = customType.id },
                                 modifier = Modifier.testTag("delete_custom_type_${customType.id}")
                             ) {
                                 Icon(
@@ -870,12 +947,12 @@ fun SettingsScreen(
             initial = editingCustomType,
             onDismiss = {
                 showCreateDialog = false
-                editingCustomType = null
+                editingCustomTypeId = null
             },
             onSave = { ct ->
                 onSaveCustomType(ct) {
                     showCreateDialog = false
-                    editingCustomType = null
+                    editingCustomTypeId = null
                 }
             }
         )
@@ -883,21 +960,21 @@ fun SettingsScreen(
 
     deleteConfirmType?.let { ct ->
         AlertDialog(
-            onDismissRequest = { deleteConfirmType = null },
+            onDismissRequest = { deleteConfirmTypeId = null },
             title = { Text(s.deleteCustomTypeTitle) },
             text = { Text(ct.name) },
             confirmButton = {
                 TextButton(
                     onClick = {
                         onDeleteCustomType(ct.id)
-                        deleteConfirmType = null
+                        deleteConfirmTypeId = null
                     }
                 ) {
                     Text(s.delete, color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleteConfirmType = null }) {
+                TextButton(onClick = { deleteConfirmTypeId = null }) {
                     Text(s.cancel)
                 }
             }
@@ -914,19 +991,22 @@ private fun CustomTypeEditorDialog(
 ) {
     val s = LocalAppStrings.current
     val initialOpts = initial?.sanitizedOptions() ?: listOf("A", "B", "C", "D", "E")
-    var name by remember { mutableStateOf(initial?.name ?: "") }
-    var optionCount by remember { mutableIntStateOf(initialOpts.size.coerceIn(2, 6)) }
-    var labelsText by remember { mutableStateOf(initialOpts.joinToString(", ")) }
-    var allowMultiple by remember { mutableStateOf(initial?.allowMultiple ?: true) }
+    val stateKey = initial?.id.orEmpty()
+    var name by rememberSaveable(stateKey) { mutableStateOf(initial?.name ?: "") }
+    var optionCount by rememberSaveable(stateKey) {
+        mutableIntStateOf(initialOpts.size.coerceIn(UiConfig.ExamBounds.MinCustomOptions, UiConfig.ExamBounds.MaxCustomOptions))
+    }
+    var labelsText by rememberSaveable(stateKey) { mutableStateOf(initialOpts.joinToString(", ")) }
+    var allowMultiple by rememberSaveable(stateKey) { mutableStateOf(initial?.allowMultiple ?: true) }
 
-    val parsedPreview = remember(labelsText) {
+    val parsedPreview = remember(labelsText, optionCount) {
         val raw = labelsText
             .split(',', ' ', ';', '|')
             .map { it.trim().uppercase().take(3) }
             .filter { it.isNotEmpty() }
             .distinct()
-            .take(6)
-        if (raw.size >= 2) raw else listOf("A", "B", "C", "D", "E").take(optionCount)
+            .take(UiConfig.ExamBounds.MaxCustomOptions)
+        if (raw.size >= UiConfig.ExamBounds.MinCustomOptions) raw else listOf("A", "B", "C", "D", "E", "F").take(optionCount)
     }
 
     Dialog(
@@ -936,16 +1016,19 @@ private fun CustomTypeEditorDialog(
         SyncDialogWindowLayoutDirection()
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .heightIn(max = 700.dp),
-            shape = RoundedCornerShape(24.dp),
+                .fillMaxWidth(UiConfig.Dialog.StandardWidthFraction)
+                .heightIn(max = UiConfig.Dialog.MediumMaxHeight),
+            shape = RoundedCornerShape(UiConfig.Dialog.CornerRadius),
             color = MaterialTheme.colorScheme.surface
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                        .padding(
+                            horizontal = UiConfig.Dialog.HeaderHorizontalPadding,
+                            vertical = UiConfig.Dialog.HeaderVerticalPadding
+                        ),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -961,12 +1044,12 @@ private fun CustomTypeEditorDialog(
                     modifier = Modifier
                         .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState())
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                        .padding(UiConfig.Dialog.HeaderHorizontalPadding),
+                    verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.SectionGap)
                 ) {
                     OutlinedTextField(
                         value = name,
-                        onValueChange = { if (it.length <= 40) name = it },
+                        onValueChange = { if (it.length <= UiConfig.Inputs.MaxCustomTypeNameLength) name = it },
                         label = { Text(s.customTypeNameLabel) },
                         placeholder = { Text("e.g. Multi (5) or Scale 1-5") },
                         singleLine = true,
@@ -975,13 +1058,13 @@ private fun CustomTypeEditorDialog(
                             .testTag("custom_type_name_input")
                     )
 
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Xs)) {
                         Text(s.optionCountLabel, style = MaterialTheme.typography.titleSmall)
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Sm),
+                            verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Xs)
                         ) {
-                            listOf(2, 3, 4, 5, 6).forEach { cnt ->
+                            UiConfig.ExamBounds.CustomOptionCounts.forEach { cnt ->
                                 FilterChip(
                                     selected = optionCount == cnt,
                                     onClick = {

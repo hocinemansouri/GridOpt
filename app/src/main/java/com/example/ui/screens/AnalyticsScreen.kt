@@ -54,10 +54,12 @@ import com.example.data.model.QuizTemplate
 import com.example.data.model.ScanResult
 import com.example.data.model.ScoreBucket
 import com.example.i18n.LocalAppStrings
+import com.example.ui.components.BatchPendingAnalyticsBanner
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.MetricPillCard
 import com.example.ui.components.QuestionTypePill
 import com.example.ui.components.QuizSelectorDropdown
+import com.example.ui.config.UiConfig
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.EmeraldGrade
 import com.example.ui.theme.OpticalTeal
@@ -69,8 +71,11 @@ fun AnalyticsScreen(
     selectedQuiz: QuizTemplate?,
     analytics: QuizAnalytics?,
     results: List<ScanResult>,
+    pendingBatchCount: Int = 0,
+    isBusy: Boolean = false,
     onSelectQuiz: (String) -> Unit,
     onNavigateToScan: () -> Unit,
+    onSyncBatchToAnalytics: () -> Unit = {},
     onExportPdfReport: (QuizTemplate, QuizAnalytics, List<ScanResult>) -> Unit,
     onExportCsvReport: (QuizTemplate, List<ScanResult>) -> Unit,
     modifier: Modifier = Modifier
@@ -89,8 +94,8 @@ fun AnalyticsScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(UiConfig.Layout.ScreenHorizontalPadding),
+        verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.SectionGap)
     ) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -99,6 +104,16 @@ fun AnalyticsScreen(
                     quizzes = quizzes,
                     selectedQuiz = selectedQuiz,
                     onSelectQuiz = onSelectQuiz
+                )
+            }
+        }
+
+        if (pendingBatchCount > 0) {
+            item {
+                BatchPendingAnalyticsBanner(
+                    pendingCount = pendingBatchCount,
+                    isBusy = isBusy,
+                    onSyncBatchNow = onSyncBatchToAnalytics
                 )
             }
         }
@@ -126,24 +141,24 @@ fun AnalyticsScreen(
                         onClick = { onExportPdfReport(selectedQuiz, analytics, results) },
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .height(UiConfig.Spacing.ButtonHeight)
                             .testTag("export_analytics_pdf_button"),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(UiConfig.Shapes.ButtonPrimary)
                     ) {
                         Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(UiConfig.Spacing.Xs))
                         Text(s.pdfReport, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = { onExportCsvReport(selectedQuiz, results) },
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .height(UiConfig.Spacing.ButtonHeight)
                             .testTag("export_analytics_csv_button"),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(UiConfig.Shapes.ButtonPrimary)
                     ) {
                         Icon(Icons.Rounded.TableChart, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(UiConfig.Spacing.Xs))
                         Text(s.exportCsv, maxLines = 1)
                     }
                 }
@@ -196,13 +211,15 @@ fun AnalyticsScreen(
                 ScoreHistogramCard(buckets = analytics.buckets)
             }
 
-            val challenging = analytics.hardestQuestions.filter { it.correctRate < 65.0 }
+            val challenging = analytics.hardestQuestions.filter {
+                it.correctRate < UiConfig.ScoreThresholds.HardQuestion
+            }
             if (challenging.isNotEmpty()) {
                 item {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = AmberWarn.copy(alpha = 0.09f)),
-                        border = BorderStroke(1.dp, AmberWarn.copy(alpha = 0.35f)),
-                        shape = RoundedCornerShape(18.dp)
+                        border = BorderStroke(UiConfig.Borders.Thin, AmberWarn.copy(alpha = 0.35f)),
+                        shape = RoundedCornerShape(UiConfig.Shapes.CardMedium)
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -331,15 +348,15 @@ private fun QuestionItemAnalysisCard(
 ) {
     val s = LocalAppStrings.current
     val rateColor = when {
-        stat.correctRate >= 75.0 -> EmeraldGrade
-        stat.correctRate >= 45.0 -> AmberWarn
+        stat.correctRate >= UiConfig.ScoreThresholds.AnalyticsGood -> EmeraldGrade
+        stat.correctRate >= UiConfig.ScoreThresholds.AnalyticsMid -> AmberWarn
         else -> RoseError
     }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(16.dp)
+        border = BorderStroke(UiConfig.Borders.Thin, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(UiConfig.Shapes.CardSmall)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(

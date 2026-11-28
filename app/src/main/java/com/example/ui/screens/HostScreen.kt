@@ -53,6 +53,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import com.example.i18n.LocalAppStrings
 import com.example.server.HostServerState
 import com.example.ui.components.ErrorBanner
+import com.example.ui.config.UiConfig
 import com.example.ui.theme.EmeraldGrade
 import com.example.ui.theme.JetBrainsMonoFamily
 import java.text.SimpleDateFormat
@@ -95,23 +97,31 @@ fun HostScreen(
     }
     val s = LocalAppStrings.current
     val context = LocalContext.current
-    var portInput by rememberSaveable(hostState.port) { mutableStateOf(hostState.port.toString()) }
-    var pinEnabled by rememberSaveable(hostState.pinEnabled) { mutableStateOf(hostState.pinEnabled) }
-    var pinCode by rememberSaveable(hostState.pinCode) { mutableStateOf(hostState.pinCode) }
+    var portInput by rememberSaveable { mutableStateOf(hostState.port.toString()) }
+    var pinEnabled by rememberSaveable { mutableStateOf(hostState.pinEnabled) }
+    var pinCode by rememberSaveable { mutableStateOf(hostState.pinCode) }
+
+    LaunchedEffect(hostState.port) {
+        portInput = hostState.port.toString()
+    }
+    LaunchedEffect(hostState.pinEnabled, hostState.pinCode) {
+        pinEnabled = hostState.pinEnabled
+        pinCode = hostState.pinCode
+    }
 
     val primaryLan = remember(hostState.interfaces) {
         hostState.interfaces.firstOrNull { !it.isLoopback } ?: hostState.interfaces.firstOrNull()
     }
     val primaryUrl = remember(primaryLan, hostState.boundPort, hostState.isRunning) {
         val ip = primaryLan?.ipAddress ?: "127.0.0.1"
-        val port = if (hostState.isRunning) hostState.boundPort else (portInput.toIntOrNull() ?: 8080)
+        val port = if (hostState.isRunning) hostState.boundPort else (portInput.toIntOrNull() ?: UiConfig.Host.DefaultPort)
         "http://$ip:$port"
     }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(UiConfig.Layout.ScreenHorizontalPadding),
+        verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.SectionGap)
     ) {
         item {
             Row(
@@ -270,7 +280,8 @@ fun HostScreen(
                             if (hostState.isRunning) {
                                 onStopHost()
                             } else {
-                                val parsedPort = (portInput.toIntOrNull() ?: 8080).coerceIn(1024, 65535)
+                                val parsedPort = (portInput.toIntOrNull() ?: UiConfig.Host.DefaultPort)
+                                    .coerceIn(UiConfig.Host.MinPort, UiConfig.Host.MaxPort)
                                 portInput = parsedPort.toString()
                                 onStartHost(parsedPort, pinEnabled, pinCode)
                             }
@@ -278,17 +289,17 @@ fun HostScreen(
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (hostState.isRunning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                         ),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(UiConfig.Shapes.ButtonPrimary),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .height(UiConfig.Spacing.PrimaryCtaHeight)
                             .testTag("toggle_host_button")
                     ) {
                         Icon(
                             imageVector = if (hostState.isRunning) Icons.Rounded.StopCircle else Icons.Rounded.PowerSettingsNew,
                             contentDescription = null
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(UiConfig.Spacing.Sm))
                         Text(
                             text = if (hostState.isRunning) s.stopHostBtn else s.startHostBtn,
                             style = MaterialTheme.typography.titleSmall
@@ -301,21 +312,21 @@ fun HostScreen(
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(UiConfig.Borders.Thin, MaterialTheme.colorScheme.outlineVariant),
+                shape = RoundedCornerShape(UiConfig.Shapes.CardMedium),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.padding(UiConfig.Spacing.Lg),
+                    verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Md)
                 ) {
                     Text(s.portSecurityTitle, style = MaterialTheme.typography.titleMedium)
 
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Sm),
+                        verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Xs)
                     ) {
-                        listOf(8080, 8888, 9000).forEach { preset ->
+                        UiConfig.Host.PortPresets.forEach { preset ->
                             FilterChip(
                                 selected = portInput == preset.toString(),
                                 onClick = { portInput = preset.toString() },
@@ -327,7 +338,7 @@ fun HostScreen(
                     OutlinedTextField(
                         value = portInput,
                         onValueChange = { raw ->
-                            portInput = raw.filter { it.isDigit() }.take(5)
+                            portInput = raw.filter { it.isDigit() }.take(UiConfig.Inputs.MaxPortDigits)
                         },
                         label = { Text(s.customPortLabel) },
                         singleLine = true,
@@ -373,7 +384,7 @@ fun HostScreen(
                         OutlinedTextField(
                             value = pinCode,
                             onValueChange = { raw ->
-                                val filtered = raw.filter { it.isDigit() }.take(8)
+                                val filtered = raw.filter { it.isDigit() }.take(UiConfig.Inputs.MaxPinDigits)
                                 pinCode = filtered
                                 if (filtered.isNotBlank()) onUpdatePin(pinEnabled, filtered)
                             },

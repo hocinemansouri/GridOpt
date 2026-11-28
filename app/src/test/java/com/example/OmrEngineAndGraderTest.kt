@@ -13,6 +13,7 @@ import com.example.data.model.ExamLabelId
 import com.example.data.model.ExamLabelZone
 import com.example.data.model.ExamQuestionContent
 import com.example.data.model.OmrBoxPlacement
+import com.example.data.model.OmrFieldConfig
 import com.example.data.model.QuestionType
 import com.example.data.model.QuizTemplate
 import com.example.data.model.ScoringMode
@@ -34,14 +35,22 @@ import com.example.omr.ScanStatus
 import com.example.omr.SheetCorners
 import com.example.omr.SheetSpec
 import com.example.omr.TemplateExporter
+import com.example.omr.WordDocxExporter
 import kotlin.random.Random
 import com.example.server.MobileHostServer
+import com.example.ui.BatchItemStatus
 import com.example.ui.OptiGradeViewModel
 import com.example.ui.UiState
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
@@ -53,8 +62,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.Executors
+import java.util.zip.ZipInputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -1700,8 +1712,20 @@ class OmrEngineAndGraderTest {
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun runWithMainDispatcher(block: suspend CoroutineScope.() -> Unit) {
+        val mainDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(mainDispatcher)
+        try {
+            runBlocking(block = block)
+        } finally {
+            Dispatchers.resetMain()
+            mainDispatcher.close()
+        }
+    }
+
     @Test
-    fun `repository reactive flows and viewModel async review updates stay responsive`() = runBlocking {
+    fun `repository reactive flows and viewModel async review updates stay responsive`() = runWithMainDispatcher {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
             .allowMainThreadQueries()
@@ -1777,6 +1801,448 @@ class OmrEngineAndGraderTest {
                 vm.pendingReview.first { it != null && it.annotatedBitmap !== beforeAnnotated }
             }!!
             assertNotNull(reannotated.annotatedBitmap)
+        } finally {
+            collectors.forEach { it.cancel() }
+            server.stop()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `word docx exporter creates valid docx zip with embedded omr image curriculum and custom labels`() {
+        val customOmr = OmrFieldConfig(
+            showTitle = true,
+            showSchoolName = true,
+            showCode = true,
+            showSubject = true,
+            showExamTime = true,
+            showQuestionSummary = false,
+            showStudentName = true,
+            showStudentId = false,
+            showScoreBox = true,
+            showColumnHeaders = true,
+            showQuestionNumbers = true,
+            showBubbleLetters = true,
+            customTitleLabel = "Official Biology Sheet",
+            customNameLabel = "Candidate",
+            customScoreLabel = "Total Marks"
+        )
+        val quiz = QuizTemplate(
+            id = "docx_quiz_1",
+            title = "Cell Biology Midterm",
+            schoolName = "Horizon High School",
+            subject = "Biology",
+            curriculum = "Cambridge IGCSE",
+            examTime = "90 min",
+            questionCount = 4L,
+            choicesPerQuestion = 4L,
+            columnsCount = 1L,
+            templateCode = "BIO-401",
+            answerKey = mapOf(
+                "1" to listOf("B"),
+                "2" to listOf("A", "C"),
+                "3" to listOf("Y"),
+                "4" to emptyList()
+            ),
+            questionTypes = mapOf(
+                "1" to QuestionType.SINGLE_CHOICE.name,
+                "2" to QuestionType.MULTI_CHOICE.name,
+                "3" to QuestionType.YES_NO.name,
+                "4" to QuestionType.TEXT_ANSWER.name
+            ),
+            textAnswerKeys = mapOf("4" to "Mitochondria"),
+            questionContents = mapOf(
+                "1" to ExamQuestionContent(
+                    prompt = "Which organelle houses DNA?",
+                    optionTexts = mapOf("A" to "Ribosome", "B" to "Nucleus", "C" to "Golgi", "D" to "Vacuole")
+                ),
+                "2" to ExamQuestionContent(
+                    prompt = "Select eukaryotic kingdoms",
+                    optionTexts = mapOf("A" to "Fungi", "B" to "Bacteria", "C" to "Plantae", "D" to "Archaea")
+                ),
+                "3" to ExamQuestionContent(prompt = "Do plant cells have cell walls?"),
+                "4" to ExamQuestionContent(prompt = "Name the powerhouse of the cell.")
+            )
+        ).withOmrFieldConfig(customOmr)
+
+        val docxBytes = WordDocxExporter.renderExamDocxBytes(
+            quiz = quiz,
+            includeOmrSheetImage = true,
+            includeAnswerKeyPage = true
+        )
+        assertTrue(docxBytes.size > 2000)
+        assertEquals('P'.code.toByte(), docxBytes[0])
+        assertEquals('K'.code.toByte(), docxBytes[1])
+
+        val entries = linkedMapOf<String, ByteArray>()
+        ZipInputStream(ByteArrayInputStream(docxBytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                entries[entry.name] = zis.readBytes()
+                entry = zis.nextEntry
+            }
+        }
+
+        assertTrue(entries.containsKey("[Content_Types].xml"))
+        assertTrue(entries.containsKey("_rels/.rels"))
+        assertTrue(entries.containsKey("word/styles.xml"))
+        assertTrue(entries.containsKey("word/_rels/document.xml.rels"))
+        assertTrue(entries.containsKey("word/document.xml"))
+        val omrPng = entries["word/media/omr_sheet.png"]
+        assertNotNull("Expected embedded OMR PNG inside DOCX", omrPng)
+        assertTrue("Embedded OMR PNG too small", omrPng!!.size > 1000)
+        assertEquals(0x89.toByte(), omrPng[0])
+        assertEquals('P'.code.toByte(), omrPng[1])
+        assertEquals('N'.code.toByte(), omrPng[2])
+        assertEquals('G'.code.toByte(), omrPng[3])
+
+        val docXml = entries["word/document.xml"]!!.toString(Charsets.UTF_8)
+        assertTrue(docXml.contains("""r:embed="rIdOmr""""))
+        assertTrue(docXml.contains("Curriculum: Cambridge IGCSE"))
+        assertTrue(docXml.contains("Subject: Biology"))
+        assertTrue(docXml.contains("Official Biology Sheet"))
+        assertTrue(docXml.contains("Candidate:"))
+        assertTrue(docXml.contains("Total Marks:"))
+        assertTrue(!docXml.contains("ID: ______________"))
+        assertTrue(docXml.contains("Which organelle houses DNA?"))
+        assertTrue(docXml.contains("Mitochondria"))
+
+        val relsXml = entries["word/_rels/document.xml.rels"]!!.toString(Charsets.UTF_8)
+        assertTrue(relsXml.contains("media/omr_sheet.png"))
+
+        // Arabic RTL DOCX test
+        val arQuiz = quiz.copy(
+            title = "اختبار العلوم الطبيعية",
+            subject = "العلوم الطبيعية",
+            curriculum = "المنهج الجزائري",
+            schoolName = "ثانوية النور"
+        )
+        val arDocxBytes = WordDocxExporter.renderExamDocxBytes(
+            quiz = arQuiz,
+            includeOmrSheetImage = true,
+            includeAnswerKeyPage = false,
+            arabicNumeralStyle = ArabicNumeralStyle.EASTERN
+        )
+        var arDocXml = ""
+        ZipInputStream(ByteArrayInputStream(arDocxBytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (entry.name == "word/document.xml") {
+                    arDocXml = zis.readBytes().toString(Charsets.UTF_8)
+                }
+                entry = zis.nextEntry
+            }
+        }
+        assertTrue(arDocXml.contains("<w:bidi/>"))
+        assertTrue(arDocXml.contains("المنهج: المنهج الجزائري"))
+    }
+
+    @Test
+    fun `ai prompt template dynamically injects subject and curriculum in english and arabic`() {
+        val quizWithCurriculum = QuizTemplate(
+            title = "Organic Chemistry",
+            subject = "Chemistry",
+            curriculum = "IB Diploma HL",
+            schoolName = "Academy One",
+            examTime = "2 hours",
+            questionCount = 5L,
+            choicesPerQuestion = 4L,
+            templateCode = "CHM-202",
+            questionTypes = mapOf(
+                "1" to QuestionType.SINGLE_CHOICE.name,
+                "2" to QuestionType.MULTI_CHOICE.name,
+                "3" to QuestionType.YES_NO.name,
+                "4" to QuestionType.TEXT_ANSWER.name,
+                "5" to QuestionType.MULTI_CHOICE_3.name
+            )
+        )
+
+        val enPrompt = ExamSpreadsheetCodec.buildAiPromptTemplate(
+            quiz = quizWithCurriculum,
+            isArabic = false
+        )
+        assertTrue(enPrompt.contains("Subject: Chemistry"))
+        assertTrue(enPrompt.contains("Educational Curriculum: IB Diploma HL"))
+        assertTrue(enPrompt.contains("5 questions (1 to 5)"))
+        assertTrue(enPrompt.contains("School / Institution: Academy One"))
+        assertTrue(enPrompt.contains("Q#,Type,Question,Option A,Option B,Option C,Option D,Option E,Option F,Correct Answer"))
+
+        val fallbackQuiz = quizWithCurriculum.copy(subject = "", curriculum = "")
+        val arFallbackPrompt = ExamSpreadsheetCodec.buildAiPromptTemplate(
+            quiz = fallbackQuiz,
+            isArabic = true,
+            fallbackSubject = "الفيزياء",
+            fallbackCurriculum = "المنهج السعودي"
+        )
+        assertTrue(arFallbackPrompt.contains("المادة الدراسية: الفيزياء"))
+        assertTrue(arFallbackPrompt.contains("المنهج الدراسي المعتمد: المنهج السعودي"))
+    }
+
+    @Test
+    fun `customizable omr fields persist in room shrink geometry and still scan accurately in minimal mode`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = LocalOptiGradeRepository(db.optiGradeDao())
+
+        try {
+            val fullCfg = OmrFieldConfig()
+            val minimalCfg = OmrFieldConfig(
+                showTitle = false,
+                showSchoolName = false,
+                showCode = false,
+                showSubject = false,
+                showExamTime = false,
+                showQuestionSummary = false,
+                showStudentName = false,
+                showStudentId = false,
+                showScoreBox = false,
+                showColumnHeaders = false,
+                showQuestionNumbers = false,
+                showBubbleLetters = false
+            )
+            val customCfg = OmrFieldConfig(
+                showTitle = true,
+                showSchoolName = false,
+                showCode = true,
+                showSubject = false,
+                showExamTime = true,
+                showQuestionSummary = false,
+                showStudentName = true,
+                showStudentId = false,
+                showScoreBox = true,
+                showColumnHeaders = true,
+                showQuestionNumbers = true,
+                showBubbleLetters = false,
+                customTitleLabel = "Custom Sheet",
+                customNameLabel = "Learner",
+                customIdLabel = "Roll #",
+                customScoreLabel = "Grade"
+            )
+
+            val answerKey = (1..12).associate { q ->
+                q.toString() to when {
+                    q % 4 == 0 -> listOf("A", "D")
+                    q % 3 == 0 -> listOf("C")
+                    else -> listOf("B")
+                }
+            }
+            val savedId = repo.saveQuiz(
+                QuizTemplate(
+                    title = "Customizable Sheet",
+                    subject = "Math",
+                    curriculum = "Common Core (US)",
+                    questionCount = 12L,
+                    choicesPerQuestion = 4L,
+                    columnsCount = 2L,
+                    templateCode = "MTH-12",
+                    answerKey = answerKey
+                ).withOmrFieldConfig(customCfg)
+            ).getOrThrow()
+
+            val loaded = repo.getQuizById(savedId)!!
+            assertEquals("Common Core (US)", loaded.curriculum)
+            assertEquals(customCfg, loaded.effectiveOmrFieldConfig())
+
+            val fullSpec = SheetSpec.fromQuiz(loaded.withOmrFieldConfig(fullCfg))
+            val minimalQuiz = loaded.withOmrFieldConfig(minimalCfg)
+            val minimalSpec = SheetSpec.fromQuiz(minimalQuiz)
+            assertTrue(
+                "Minimal layout should reduce header height",
+                minimalSpec.stripDimensionsCm.totalHeightCm < fullSpec.stripDimensionsCm.totalHeightCm
+            )
+            assertTrue(
+                "Minimal layout should shift gridTopV upward",
+                minimalSpec.gridTopV < fullSpec.gridTopV
+            )
+
+            val studentMarks = (1..12).associateWith { q -> answerKey[q.toString()].orEmpty() }
+            val bmp = TemplateExporter.renderSimulatedFilledSheetBitmap(
+                quiz = minimalQuiz,
+                studentAnswers = studentMarks,
+                tiltDegrees = 2.0f
+            )
+            val scanOutput = OmrScannerEngine.scanBitmap(bmp, minimalSpec)
+            assertEquals(ScanStatus.LOCKED_AND_GRADED, scanOutput.status)
+            for (q in 1..12) {
+                assertEquals(
+                    "Minimal OMR Q$q mismatch",
+                    studentMarks[q].orEmpty().sorted(),
+                    scanOutput.detectedAnswers[q].orEmpty().sorted()
+                )
+            }
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `viewModel persists curriculum default clears pending review on delete and server serves exam docx`(): Unit = runWithMainDispatcher {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = LocalOptiGradeRepository(db.optiGradeDao())
+        val server = MobileHostServer(repo, context)
+        val vm = OptiGradeViewModel(context, repo, server)
+        val collectors = listOf(launch(Dispatchers.Main) { vm.quizzesState.collect {} })
+
+        try {
+            vm.updateExamHeaderDefaults(
+                schoolName = "Sunrise High",
+                subject = "History",
+                curriculum = "AP World History",
+                examTime = "1.5 hours"
+            )
+            assertEquals("AP World History", vm.defaultCurriculum.value)
+
+            val quizId = repo.saveQuiz(
+                QuizTemplate(
+                    title = "World History Quiz",
+                    subject = "History",
+                    curriculum = "AP World History",
+                    questionCount = 4L,
+                    choicesPerQuestion = 4L,
+                    answerKey = (1..4).associate { it.toString() to listOf("A") }
+                )
+            ).getOrThrow()
+            val savedQuiz = repo.getQuizById(quizId)!!
+
+            vm.runSampleScanSimulation(savedQuiz)
+            val pending = withTimeout(5000L) { vm.pendingReview.first { it != null } }!!
+            assertEquals(quizId, pending.quiz.id)
+
+            val port = server.start(port = 0, pinEnabled = false).getOrThrow()
+            val conn = (URL("http://127.0.0.1:$port/api/quizzes/$quizId/exam.docx?includeOmr=1&includeKey=1").openConnection() as HttpURLConnection)
+            assertEquals(200, conn.responseCode)
+            assertTrue(conn.contentType.contains("wordprocessingml.document"))
+            val docxBytes = conn.inputStream.readBytes()
+            conn.disconnect()
+            assertEquals('P'.code.toByte(), docxBytes[0])
+            assertEquals('K'.code.toByte(), docxBytes[1])
+
+            vm.deleteQuiz(quizId)
+            withTimeout(5000L) {
+                vm.pendingReview.first { it == null }
+            }
+        } finally {
+            collectors.forEach { it.cancel() }
+            server.stop()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `batch processing mode sequentially queues scans auto assigns roster allows inspection and syncs analytics`(): Unit = runWithMainDispatcher {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = LocalOptiGradeRepository(db.optiGradeDao())
+        val server = MobileHostServer(repo, context)
+        val vm = OptiGradeViewModel(context, repo, server)
+
+        val collectors = listOf(
+            launch(Dispatchers.Main) { vm.quizzesState.collect {} },
+            launch(Dispatchers.Main) { vm.resultsState.collect {} },
+            launch(Dispatchers.Main) { vm.classesState.collect {} },
+            launch(Dispatchers.Main) { vm.studentsState.collect {} },
+            launch(Dispatchers.Main) { vm.selectedQuiz.collect {} },
+            launch(Dispatchers.Main) { vm.selectedClass.collect {} },
+            launch(Dispatchers.Main) { vm.selectedAnalytics.collect {} }
+        )
+
+        try {
+            val quizId = repo.saveQuiz(
+                QuizTemplate(
+                    title = "Batch OMR Midterm",
+                    subject = "Mathematics",
+                    questionCount = 5L,
+                    choicesPerQuestion = 4L,
+                    columnsCount = 1L,
+                    pointsPerQuestion = 2.0,
+                    answerKey = (1..5).associate { it.toString() to listOf("B") }
+                )
+            ).getOrThrow()
+            val savedQuiz = repo.getQuizById(quizId)!!
+
+            val classId = repo.saveClass(
+                com.example.data.model.SchoolClass(name = "3AS-Math", subject = "Math")
+            ).getOrThrow()
+            listOf("Nadia Benali" to "ST-01", "Yacine Khelifi" to "ST-02", "Sara Mansouri" to "ST-03").forEach { (name, code) ->
+                repo.saveStudent(
+                    com.example.data.model.RosterStudent(
+                        classId = classId,
+                        className = "3AS-Math",
+                        fullName = name,
+                        studentCode = code
+                    )
+                ).getOrThrow()
+            }
+
+            vm.selectQuiz(quizId)
+            vm.selectClass(classId)
+            vm.setBatchMode(true)
+            assertTrue(vm.isBatchMode.value)
+
+            // Queue 2 simulated sheets + 1 live-frame bitmap sequentially
+            vm.enqueueSampleScanInBatch(savedQuiz)
+            vm.enqueueSampleScanInBatch(savedQuiz)
+
+            val liveBmp = TemplateExporter.renderSimulatedFilledSheetBitmap(
+                quiz = savedQuiz,
+                studentAnswers = (1..5).associateWith { listOf("B") },
+                tiltDegrees = 1.5f,
+                addLightingGradient = false
+            )
+            val liveOut = OmrScannerEngine.scanBitmap(liveBmp, SheetSpec.fromQuiz(savedQuiz))
+            assertEquals(ScanStatus.LOCKED_AND_GRADED, liveOut.status)
+            vm.enqueueLiveFrameInBatch(savedQuiz, liveOut, liveBmp)
+
+            val finishedQueue = withTimeout(15000L) {
+                vm.batchQueue.first { queue ->
+                    queue.size == 3 && queue.all {
+                        it.status == BatchItemStatus.READY || it.status == BatchItemStatus.NEEDS_CHECK
+                    }
+                }
+            }
+            assertEquals(listOf(1, 2, 3), finishedQueue.map { it.sequenceNumber })
+            assertEquals(
+                listOf("Nadia Benali", "Sara Mansouri", "Yacine Khelifi"),
+                finishedQueue.map { it.studentName }
+            )
+            assertEquals(0, repo.getResultsForQuizOnce(quizId).size)
+
+            // Inspect sheet #3 in review dialog, adjust answer & name, save back to queue
+            val targetItem = finishedQueue[2]
+            vm.inspectBatchItem(targetItem.id)
+            val review = withTimeout(5000L) { vm.pendingReview.first { it != null } }!!
+            assertEquals(targetItem.id, review.batchItemId)
+            vm.updatePendingStudentInfo("Yacine K. (Verified)", "ST-02")
+            vm.commitPendingScanResult()
+            assertEquals(null, vm.pendingReview.value)
+            assertEquals("Yacine K. (Verified)", vm.batchQueue.value.first { it.id == targetItem.id }.studentName)
+            assertEquals(0, repo.getResultsForQuizOnce(quizId).size)
+
+            // Commit entire batch to Results & Analytics
+            val committedDeferred = CompletableDeferred<Int>()
+            vm.commitBatchQueueToAnalytics(quizId) { committedDeferred.complete(it) }
+
+            val committedCount = withTimeout(5000L) { committedDeferred.await() }
+            assertEquals(3, committedCount)
+            assertTrue(vm.batchQueue.value.isEmpty())
+
+            val persistedResults = repo.getResultsForQuizOnce(quizId)
+            assertEquals(3, persistedResults.size)
+            assertEquals(3L, repo.getQuizById(quizId)!!.studentCount)
+            assertTrue(persistedResults.any { it.studentName == "Yacine K. (Verified)" })
+
+            val analytics = withTimeout(5000L) {
+                vm.selectedAnalytics.first { it != null && it.totalStudents == 3 }
+            }!!
+            assertEquals(3, analytics.totalStudents)
+            assertTrue(analytics.highestPercentage >= 99.0)
         } finally {
             collectors.forEach { it.cancel() }
             server.stop()

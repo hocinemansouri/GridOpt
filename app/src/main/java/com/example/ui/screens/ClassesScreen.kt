@@ -59,6 +59,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,16 +77,8 @@ import com.example.ui.UiState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.SyncDialogWindowLayoutDirection
-
-private val ROSTER_MIME_TYPES = arrayOf(
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.ms-excel",
-    "text/csv",
-    "text/comma-separated-values",
-    "application/csv",
-    "text/plain",
-    "*/*"
-)
+import com.example.ui.config.UiConfig
+import com.example.ui.config.UiStateSavers
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -106,15 +99,29 @@ fun ClassesScreen(
     modifier: Modifier = Modifier
 ) {
     val s = LocalAppStrings.current
-    var searchQuery by remember { mutableStateOf("") }
-    var expandedClassIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var editingClass by remember { mutableStateOf<SchoolClass?>(null) }
-    var showCreateClass by remember { mutableStateOf(false) }
-    var deletingClass by remember { mutableStateOf<SchoolClass?>(null) }
-    var studentEditorTarget by remember { mutableStateOf<Pair<SchoolClass, RosterStudent?>?>(null) }
-    var deletingStudent by remember { mutableStateOf<RosterStudent?>(null) }
-    var showTemplateDialog by remember { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var expandedClassIds by rememberSaveable(stateSaver = UiStateSavers.StringSetSaver) {
+        mutableStateOf(emptySet())
+    }
+    var editingClassId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showCreateClass by rememberSaveable { mutableStateOf(false) }
+    var deletingClassId by rememberSaveable { mutableStateOf<String?>(null) }
+    var studentEditorClassId by rememberSaveable { mutableStateOf<String?>(null) }
+    var studentEditorStudentId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deletingStudentId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showTemplateDialog by rememberSaveable { mutableStateOf(false) }
     var pendingImportPreview by remember { mutableStateOf<ParsedRosterPreview?>(null) }
+
+    val activeClasses = (classesState as? UiState.Success)?.data.orEmpty()
+    val activeStudents = (studentsState as? UiState.Success)?.data.orEmpty()
+    val editingClass = editingClassId?.let { id -> activeClasses.firstOrNull { it.id == id } }
+    val deletingClass = deletingClassId?.let { id -> activeClasses.firstOrNull { it.id == id } }
+    val studentEditorTarget = studentEditorClassId?.let { cid ->
+        val cls = activeClasses.firstOrNull { it.id == cid } ?: return@let null
+        val stu = studentEditorStudentId?.let { sid -> activeStudents.firstOrNull { it.id == sid } }
+        cls to stu
+    }
+    val deletingStudent = deletingStudentId?.let { id -> activeStudents.firstOrNull { it.id == id } }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -182,10 +189,10 @@ fun ClassesScreen(
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 12.dp,
-                        bottom = 96.dp
+                        start = UiConfig.Layout.ScreenHorizontalPadding,
+                        end = UiConfig.Layout.ScreenHorizontalPadding,
+                        top = UiConfig.Layout.ScreenVerticalPadding,
+                        bottom = UiConfig.Layout.FabBottomPadding
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -201,19 +208,19 @@ fun ClassesScreen(
                             }
 
                             FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Sm),
+                                verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Sm)
                             ) {
                                 Button(
-                                    onClick = { importLauncher.launch(ROSTER_MIME_TYPES) },
+                                    onClick = { importLauncher.launch(UiConfig.SpreadsheetMimeTypes) },
                                     enabled = !isBusy,
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
                                         .testTag("import_roster_excel_btn"),
-                                    shape = RoundedCornerShape(12.dp)
+                                    shape = RoundedCornerShape(UiConfig.Shapes.ButtonSecondary)
                                 ) {
                                     Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
+                                    Spacer(Modifier.width(UiConfig.Spacing.Xs))
                                     Text(s.importRosterBtn)
                                 }
 
@@ -222,10 +229,10 @@ fun ClassesScreen(
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
                                         .testTag("roster_template_dialog_btn"),
-                                    shape = RoundedCornerShape(12.dp)
+                                    shape = RoundedCornerShape(UiConfig.Shapes.ButtonSecondary)
                                 ) {
                                     Icon(Icons.Rounded.TableView, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
+                                    Spacer(Modifier.width(UiConfig.Spacing.Xs))
                                     Text(s.exportRosterTemplateBtn)
                                 }
 
@@ -234,10 +241,10 @@ fun ClassesScreen(
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
                                         .testTag("add_class_top_btn"),
-                                    shape = RoundedCornerShape(12.dp)
+                                    shape = RoundedCornerShape(UiConfig.Shapes.ButtonSecondary)
                                 ) {
                                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
+                                    Spacer(Modifier.width(UiConfig.Spacing.Xs))
                                     Text(s.addClassBtn)
                                 }
                             }
@@ -266,11 +273,11 @@ fun ClassesScreen(
                                 action = {
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Button(
-                                            onClick = { importLauncher.launch(ROSTER_MIME_TYPES) },
+                                            onClick = { importLauncher.launch(UiConfig.SpreadsheetMimeTypes) },
                                             modifier = Modifier.testTag("empty_import_roster_btn")
                                         ) {
                                             Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(6.dp))
+                                            Spacer(Modifier.width(UiConfig.Spacing.Xs))
                                             Text(s.importRosterBtn)
                                         }
                                         OutlinedButton(
@@ -304,9 +311,12 @@ fun ClassesScreen(
                                         }
                                     },
                                     onScanClass = { onScanClass(cls) },
-                                    onEditClass = { editingClass = cls },
-                                    onDeleteClass = { deletingClass = cls },
-                                    onAddStudent = { studentEditorTarget = cls to null }
+                                    onEditClass = { editingClassId = cls.id },
+                                    onDeleteClass = { deletingClassId = cls.id },
+                                    onAddStudent = {
+                                        studentEditorClassId = cls.id
+                                        studentEditorStudentId = null
+                                    }
                                 )
                             }
                             if (isExpanded) {
@@ -314,16 +324,16 @@ fun ClassesScreen(
                                     item(key = "class_empty_${cls.id}", contentType = "class_empty") {
                                         Surface(
                                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                                            shape = RoundedCornerShape(12.dp),
+                                            shape = RoundedCornerShape(UiConfig.Shapes.ButtonSecondary),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 6.dp)
+                                                .padding(horizontal = UiConfig.Spacing.Xs)
                                         ) {
                                             Text(
                                                 text = s.noStudentsInClass,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                                modifier = Modifier.padding(horizontal = UiConfig.Spacing.SectionGap, vertical = 10.dp)
                                             )
                                         }
                                     }
@@ -336,8 +346,11 @@ fun ClassesScreen(
                                         StudentRosterRowCard(
                                             index = idx + 1,
                                             student = st,
-                                            onEdit = { studentEditorTarget = cls to st },
-                                            onDelete = { deletingStudent = st }
+                                            onEdit = {
+                                                studentEditorClassId = cls.id
+                                                studentEditorStudentId = st.id
+                                            },
+                                            onDelete = { deletingStudentId = st.id }
                                         )
                                     }
                                 }
@@ -354,7 +367,7 @@ fun ClassesScreen(
             contentColor = MaterialTheme.colorScheme.onPrimary,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(20.dp)
+                .padding(UiConfig.Layout.FabEdgePadding)
                 .testTag("create_class_fab")
         ) {
             Icon(Icons.Rounded.Add, contentDescription = s.addClassBtn)
@@ -366,13 +379,13 @@ fun ClassesScreen(
             initial = editingClass,
             onDismiss = {
                 showCreateClass = false
-                editingClass = null
+                editingClassId = null
             },
             onSave = { cls ->
                 onSaveClass(cls) { saved ->
                     expandedClassIds = expandedClassIds + saved.id
                     showCreateClass = false
-                    editingClass = null
+                    editingClassId = null
                 }
             }
         )
@@ -382,11 +395,15 @@ fun ClassesScreen(
         StudentEditorDialog(
             schoolClass = cls,
             initial = initialStudent,
-            onDismiss = { studentEditorTarget = null },
+            onDismiss = {
+                studentEditorClassId = null
+                studentEditorStudentId = null
+            },
             onSave = { student ->
                 onSaveStudent(student) {
                     expandedClassIds = expandedClassIds + cls.id
-                    studentEditorTarget = null
+                    studentEditorClassId = null
+                    studentEditorStudentId = null
                 }
             }
         )
@@ -416,42 +433,42 @@ fun ClassesScreen(
 
     deletingClass?.let { cls ->
         AlertDialog(
-            onDismissRequest = { deletingClass = null },
+            onDismissRequest = { deletingClassId = null },
             title = { Text(s.deleteClassTitle) },
             text = { Text("${cls.name} (${s.formatText(s.studentsCountFormat, cls.studentCount)})") },
             confirmButton = {
                 TextButton(
                     onClick = {
                         onDeleteClass(cls.id)
-                        deletingClass = null
+                        deletingClassId = null
                     }
                 ) {
                     Text(s.delete, color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deletingClass = null }) { Text(s.cancel) }
+                TextButton(onClick = { deletingClassId = null }) { Text(s.cancel) }
             }
         )
     }
 
     deletingStudent?.let { st ->
         AlertDialog(
-            onDismissRequest = { deletingStudent = null },
+            onDismissRequest = { deletingStudentId = null },
             title = { Text(s.deleteStudentTitle) },
             text = { Text("${st.fullName} (${st.className})") },
             confirmButton = {
                 TextButton(
                     onClick = {
                         onDeleteStudent(st)
-                        deletingStudent = null
+                        deletingStudentId = null
                     }
                 ) {
                     Text(s.delete, color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deletingStudent = null }) { Text(s.cancel) }
+                TextButton(onClick = { deletingStudentId = null }) { Text(s.cancel) }
             }
         )
     }
@@ -672,9 +689,10 @@ private fun ClassEditorDialog(
     onSave: (SchoolClass) -> Unit
 ) {
     val s = LocalAppStrings.current
-    var name by remember { mutableStateOf(initial?.name.orEmpty()) }
-    var subject by remember { mutableStateOf(initial?.subject.orEmpty()) }
-    var academicYear by remember { mutableStateOf(initial?.academicYear.orEmpty()) }
+    val key = initial?.id.orEmpty()
+    var name by rememberSaveable(key) { mutableStateOf(initial?.name.orEmpty()) }
+    var subject by rememberSaveable(key) { mutableStateOf(initial?.subject.orEmpty()) }
+    var academicYear by rememberSaveable(key) { mutableStateOf(initial?.academicYear.orEmpty()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -683,7 +701,7 @@ private fun ClassEditorDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { if (it.length <= 80) name = it },
+                    onValueChange = { if (it.length <= UiConfig.Inputs.MaxShortNameLength) name = it },
                     label = { Text(s.classNameLabel) },
                     placeholder = { Text("e.g. Grade 10-A") },
                     singleLine = true,
@@ -693,14 +711,14 @@ private fun ClassEditorDialog(
                 )
                 OutlinedTextField(
                     value = subject,
-                    onValueChange = { if (it.length <= 80) subject = it },
+                    onValueChange = { if (it.length <= UiConfig.Inputs.MaxShortNameLength) subject = it },
                     label = { Text(s.classSubjectLabel) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = academicYear,
-                    onValueChange = { if (it.length <= 24) academicYear = it },
+                    onValueChange = { if (it.length <= UiConfig.Inputs.MaxCodeLength) academicYear = it },
                     label = { Text(s.academicYearLabel) },
                     placeholder = { Text("2025-2026") },
                     singleLine = true,
@@ -725,7 +743,7 @@ private fun ClassEditorDialog(
                 enabled = name.trim().isNotEmpty(),
                 modifier = Modifier.testTag("save_class_button")
             ) {
-                Text(s.confirmImportBtn.takeIf { false } ?: if (initial == null) s.addClassBtn else s.editClassTitle)
+                Text(if (initial == null) s.addClassBtn else s.editClassTitle)
             }
         },
         dismissButton = {
@@ -742,9 +760,10 @@ private fun StudentEditorDialog(
     onSave: (RosterStudent) -> Unit
 ) {
     val s = LocalAppStrings.current
-    var fullName by remember { mutableStateOf(initial?.fullName.orEmpty()) }
-    var studentCode by remember { mutableStateOf(initial?.studentCode.orEmpty()) }
-    var notes by remember { mutableStateOf(initial?.notes.orEmpty()) }
+    val studentKey = initial?.id.orEmpty()
+    var fullName by rememberSaveable(schoolClass.id, studentKey) { mutableStateOf(initial?.fullName.orEmpty()) }
+    var studentCode by rememberSaveable(schoolClass.id, studentKey) { mutableStateOf(initial?.studentCode.orEmpty()) }
+    var notes by rememberSaveable(schoolClass.id, studentKey) { mutableStateOf(initial?.notes.orEmpty()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -762,7 +781,7 @@ private fun StudentEditorDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = fullName,
-                    onValueChange = { if (it.length <= 80) fullName = it },
+                    onValueChange = { if (it.length <= UiConfig.Inputs.MaxShortNameLength) fullName = it },
                     label = { Text(s.studentFullNameLabel) },
                     singleLine = true,
                     modifier = Modifier
@@ -771,7 +790,7 @@ private fun StudentEditorDialog(
                 )
                 OutlinedTextField(
                     value = studentCode,
-                    onValueChange = { if (it.length <= 24) studentCode = it },
+                    onValueChange = { if (it.length <= UiConfig.Inputs.MaxCodeLength) studentCode = it },
                     label = { Text(s.studentIdLabel) },
                     singleLine = true,
                     modifier = Modifier
@@ -780,7 +799,7 @@ private fun StudentEditorDialog(
                 )
                 OutlinedTextField(
                     value = notes,
-                    onValueChange = { if (it.length <= 120) notes = it },
+                    onValueChange = { if (it.length <= UiConfig.Inputs.MaxNotesLength) notes = it },
                     label = { Text(s.studentNotesLabel) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -823,7 +842,7 @@ private fun RosterImportPreviewDialog(
     onConfirm: (String) -> Unit
 ) {
     val s = LocalAppStrings.current
-    var fallbackClass by remember { mutableStateOf(initialFallbackClass) }
+    var fallbackClass by rememberSaveable(preview.entries.size) { mutableStateOf(initialFallbackClass) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -832,12 +851,12 @@ private fun RosterImportPreviewDialog(
         SyncDialogWindowLayoutDirection()
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .heightIn(max = 720.dp),
-            shape = RoundedCornerShape(24.dp),
+                .fillMaxWidth(UiConfig.Dialog.StandardWidthFraction)
+                .heightIn(max = UiConfig.Dialog.RosterMaxHeight),
+            shape = RoundedCornerShape(UiConfig.Dialog.CornerRadius),
             color = MaterialTheme.colorScheme.surface
         ) {
-            Column(modifier = Modifier.padding(18.dp)) {
+            Column(modifier = Modifier.padding(UiConfig.Dialog.Padding)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

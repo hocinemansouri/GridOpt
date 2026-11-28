@@ -71,6 +71,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import com.example.data.model.QuestionType
 import com.example.data.model.QuizTemplate
 import com.example.i18n.LocalAppStrings
+import com.example.ui.config.UiConfig
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.EmeraldGrade
 import com.example.ui.theme.RoseError
@@ -151,15 +152,15 @@ fun MetricPillCard(
 @Composable
 fun ScoreBadge(percentage: Double, modifier: Modifier = Modifier) {
     val (bg, fg) = when {
-        percentage >= 80.0 -> EmeraldGrade.copy(alpha = 0.14f) to EmeraldGrade
-        percentage >= 60.0 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) to MaterialTheme.colorScheme.primary
-        percentage >= 40.0 -> AmberWarn.copy(alpha = 0.15f) to AmberWarn
+        percentage >= UiConfig.ScoreThresholds.Excellent -> EmeraldGrade.copy(alpha = 0.14f) to EmeraldGrade
+        percentage >= UiConfig.ScoreThresholds.Pass -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) to MaterialTheme.colorScheme.primary
+        percentage >= UiConfig.ScoreThresholds.Borderline -> AmberWarn.copy(alpha = 0.15f) to AmberWarn
         else -> RoseError.copy(alpha = 0.14f) to RoseError
     }
     Surface(
         modifier = modifier,
         color = bg,
-        shape = RoundedCornerShape(10.dp)
+        shape = RoundedCornerShape(UiConfig.Shapes.Chip)
     ) {
         Text(
             text = "${percentage.toInt()}%",
@@ -251,12 +252,13 @@ fun BubbleToggleChip(
         BorderStroke(1.5.dp, EmeraldGrade)
     } else null
 
-    val shape = if (isWidePill) RoundedCornerShape(12.dp) else CircleShape
+    val shape = if (isWidePill) RoundedCornerShape(UiConfig.Shapes.ButtonSecondary) else CircleShape
     Surface(
         modifier = modifier
             .minimumInteractiveComponentSize()
             .then(
-                if (isWidePill) Modifier.height(38.dp) else Modifier.size(38.dp)
+                if (isWidePill) Modifier.height(UiConfig.Spacing.ChoiceChipSize)
+                else Modifier.size(UiConfig.Spacing.ChoiceChipSize)
             )
             .clip(shape)
             .clickable(onClick = onClick),
@@ -352,9 +354,9 @@ fun SheetPhotoViewerDialog(
         SyncDialogWindowLayoutDirection()
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.96f)
-                .heightIn(max = 780.dp),
-            shape = RoundedCornerShape(24.dp),
+                .fillMaxWidth(UiConfig.Dialog.ViewerWidthFraction)
+                .heightIn(max = UiConfig.Dialog.ViewerMaxHeight),
+            shape = RoundedCornerShape(UiConfig.Dialog.CornerRadius),
             color = MaterialTheme.colorScheme.surface
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -410,9 +412,9 @@ fun SheetPhotoViewerDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(520.dp)
+                        .height(UiConfig.Dialog.PhotoViewerHeight)
                         .background(Color(0xFF0F172A))
-                        .clip(RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp))
+                        .clip(RoundedCornerShape(bottomStart = UiConfig.Dialog.CornerRadius, bottomEnd = UiConfig.Dialog.CornerRadius))
                         .onSizeChanged { boxSize = it }
                         .pointerInput(Unit) {
                             detectTransformGestures { _, pan, zoom, _ ->
@@ -466,7 +468,7 @@ fun EmptyStateCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(28.dp),
+                .padding(UiConfig.Spacing.EmptyCardPadding),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
@@ -533,11 +535,11 @@ fun ErrorBanner(message: String, modifier: Modifier = Modifier) {
 fun ConfidenceBadge(confidence: Double, modifier: Modifier = Modifier) {
     val s = LocalAppStrings.current
     val pct = (confidence * 100).toInt().coerceIn(0, 100)
-    val color = if (pct >= 80) EmeraldGrade else AmberWarn
+    val color = if (pct >= UiConfig.ScoreThresholds.ConfidenceGoodPct) EmeraldGrade else AmberWarn
     Surface(
         modifier = modifier,
         color = color.copy(alpha = 0.13f),
-        shape = RoundedCornerShape(8.dp)
+        shape = RoundedCornerShape(UiConfig.Shapes.Badge)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),

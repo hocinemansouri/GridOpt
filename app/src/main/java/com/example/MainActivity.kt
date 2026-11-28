@@ -34,6 +34,8 @@ import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Quiz
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,6 +59,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,8 +91,10 @@ import com.example.i18n.EnStrings
 import com.example.i18n.LocalAppStrings
 import com.example.i18n.buildArabicStrings
 import com.example.server.MobileHostServer
+import com.example.ui.BatchItemStatus
 import com.example.ui.OptiGradeViewModel
 import com.example.ui.UiState
+import com.example.ui.config.UiConfig
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.ClassesScreen
 import com.example.ui.screens.ExamTemplateEditScreen
@@ -204,11 +209,19 @@ fun OptiGradeApp() {
     val selectedRosterStudent by viewModel.selectedRosterStudent.collectAsStateWithLifecycle()
     val selectedAnalytics by viewModel.selectedAnalytics.collectAsStateWithLifecycle()
     val pendingReview by viewModel.pendingReview.collectAsStateWithLifecycle()
+    val isBatchMode by viewModel.isBatchMode.collectAsStateWithLifecycle()
+    val batchAutoAssignRoster by viewModel.batchAutoAssignRoster.collectAsStateWithLifecycle()
+    val batchQueue by viewModel.batchQueue.collectAsStateWithLifecycle()
+    val lastBatchCapturedSeq by viewModel.lastBatchCapturedSeq.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val hostState by viewModel.hostState.collectAsStateWithLifecycle()
 
-    var pendingPreviewQuizId by remember { mutableStateOf<String?>(null) }
+    val readyBatchCount = remember(batchQueue) {
+        batchQueue.count { it.status == BatchItemStatus.READY || it.status == BatchItemStatus.NEEDS_CHECK }
+    }
+
+    var pendingPreviewQuizId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val appStrings = remember(isArabic, arabicNumeralStyle) {
         if (isArabic) buildArabicStrings(arabicNumeralStyle) else EnStrings
@@ -247,7 +260,7 @@ fun OptiGradeApp() {
             LocalLayoutDirection provides layoutDirection
         ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val useRail = maxWidth >= 720.dp
+            val useRail = maxWidth >= UiConfig.Layout.CompactRailBreakpoint
 
             val isEditorRoute = currentRoute.startsWith("quiz_editor") || currentRoute.startsWith("template_editor")
 
@@ -260,7 +273,7 @@ fun OptiGradeApp() {
                         title = {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Sm)
                             ) {
                                 Text(
                                     text = appStrings.appTitle,
@@ -268,7 +281,7 @@ fun OptiGradeApp() {
                                 )
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceVariant,
-                                    shape = RoundedCornerShape(8.dp)
+                                    shape = RoundedCornerShape(UiConfig.Layout.TopAppBarBadgeCorner)
                                 ) {
                                     Text(
                                         text = appStrings.localBadge,
@@ -320,10 +333,25 @@ fun OptiGradeApp() {
                                     selected = selected,
                                     onClick = { navigateTab(dest.route) },
                                     icon = {
-                                        Icon(
-                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = lbl
-                                        )
+                                        if (dest == AppDestination.REPORTS && readyBatchCount > 0) {
+                                            BadgedBox(
+                                                badge = {
+                                                    Badge {
+                                                        Text(appStrings.localizedNumber(readyBatchCount))
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                    contentDescription = lbl
+                                                )
+                                            }
+                                        } else {
+                                            Icon(
+                                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                contentDescription = lbl
+                                            )
+                                        }
                                     },
                                     label = {
                                         Text(
@@ -354,10 +382,25 @@ fun OptiGradeApp() {
                                     selected = selected,
                                     onClick = { navigateTab(dest.route) },
                                     icon = {
-                                        Icon(
-                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = lbl
-                                        )
+                                        if (dest == AppDestination.REPORTS && readyBatchCount > 0) {
+                                            BadgedBox(
+                                                badge = {
+                                                    Badge {
+                                                        Text(appStrings.localizedNumber(readyBatchCount))
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                    contentDescription = lbl
+                                                )
+                                            }
+                                        } else {
+                                            Icon(
+                                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                contentDescription = lbl
+                                            )
+                                        }
                                     },
                                     label = { Text(lbl) },
                                     modifier = Modifier.testTag(dest.testTag)
@@ -369,10 +412,10 @@ fun OptiGradeApp() {
                     NavHost(
                         navController = navController,
                         startDestination = AppDestination.QUIZZES.route,
-                        enterTransition = { fadeIn(animationSpec = tween(120)) },
-                        exitTransition = { fadeOut(animationSpec = tween(120)) },
-                        popEnterTransition = { fadeIn(animationSpec = tween(120)) },
-                        popExitTransition = { fadeOut(animationSpec = tween(120)) },
+                        enterTransition = { fadeIn(animationSpec = tween(UiConfig.Layout.NavTransitionDurationMs)) },
+                        exitTransition = { fadeOut(animationSpec = tween(UiConfig.Layout.NavTransitionDurationMs)) },
+                        popEnterTransition = { fadeIn(animationSpec = tween(UiConfig.Layout.NavTransitionDurationMs)) },
+                        popExitTransition = { fadeOut(animationSpec = tween(UiConfig.Layout.NavTransitionDurationMs)) },
                         modifier = Modifier.weight(1f)
                     ) {
                         composable(AppDestination.QUIZZES.route) {
@@ -510,6 +553,7 @@ fun OptiGradeApp() {
                                 quiz = targetQuiz,
                                 defaultSchoolName = defaultSchoolName,
                                 defaultSubject = defaultSubject,
+                                defaultCurriculum = defaultCurriculum,
                                 defaultExamTime = defaultExamTime,
                                 onBack = { navController.popBackStack() },
                                 onSaveLayout = { updatedQuiz, previewAfter ->
@@ -536,6 +580,10 @@ fun OptiGradeApp() {
                                 existingResults = results,
                                 pendingReview = pendingReview,
                                 isBusy = isBusy,
+                                isBatchMode = isBatchMode,
+                                batchAutoAssignRoster = batchAutoAssignRoster,
+                                batchQueue = batchQueue,
+                                lastBatchCapturedSeq = lastBatchCapturedSeq,
                                 onSelectQuiz = viewModel::selectQuiz,
                                 onSelectClass = viewModel::selectClass,
                                 onSelectRosterStudent = viewModel::selectRosterStudent,
@@ -544,8 +592,25 @@ fun OptiGradeApp() {
                                 onProcessPhotoUri = { uri, quiz ->
                                     viewModel.processPhotoUriForGrading(context, uri, quiz)
                                 },
+                                onProcessBatchPhotoUris = { uris, quiz ->
+                                    viewModel.enqueuePhotoUrisForBatch(context, uris, quiz)
+                                },
                                 onLiveFrameLocked = viewModel::setPendingScanFromLiveFrame,
+                                onBatchLiveFrameLocked = viewModel::enqueueLiveFrameInBatch,
                                 onRunSampleScan = viewModel::runSampleScanSimulation,
+                                onRunBatchSampleScan = viewModel::enqueueSampleScanInBatch,
+                                onSetBatchMode = viewModel::setBatchMode,
+                                onToggleBatchAutoAssignRoster = viewModel::setBatchAutoAssignRoster,
+                                onInspectBatchItem = viewModel::inspectBatchItem,
+                                onRemoveBatchItem = viewModel::removeBatchItem,
+                                onClearBatchQueue = { viewModel.clearBatchQueue() },
+                                onCommitBatchToAnalytics = {
+                                    viewModel.commitBatchQueueToAnalytics { count ->
+                                        if (count > 0) {
+                                            navigateTab(AppDestination.REPORTS.route)
+                                        }
+                                    }
+                                },
                                 onTogglePendingAnswer = viewModel::togglePendingAnswer,
                                 onUpdateTextAnswer = viewModel::updatePendingTextAnswer,
                                 onUpdateStudentInfo = viewModel::updatePendingStudentInfo,
@@ -569,13 +634,25 @@ fun OptiGradeApp() {
                             )
                         }
                         composable(AppDestination.REPORTS.route) {
+                            val pendingBatchForQuiz = remember(batchQueue, selectedQuiz?.id) {
+                                val targetId = selectedQuiz?.id
+                                batchQueue.count {
+                                    (targetId == null || it.quiz.id == targetId) &&
+                                        (it.status == BatchItemStatus.READY || it.status == BatchItemStatus.NEEDS_CHECK)
+                                }
+                            }
                             AnalyticsScreen(
                                 quizzes = quizzes,
                                 selectedQuiz = selectedQuiz,
                                 analytics = selectedAnalytics,
                                 results = results,
+                                pendingBatchCount = pendingBatchForQuiz,
+                                isBusy = isBusy,
                                 onSelectQuiz = viewModel::selectQuiz,
                                 onNavigateToScan = { navigateTab(AppDestination.SCAN.route) },
+                                onSyncBatchToAnalytics = {
+                                    viewModel.commitBatchQueueToAnalytics(selectedQuiz?.id)
+                                },
                                 onExportPdfReport = { quiz, analytics, resList ->
                                     viewModel.exportAnalyticsPdf(context, quiz, analytics, resList)
                                 },

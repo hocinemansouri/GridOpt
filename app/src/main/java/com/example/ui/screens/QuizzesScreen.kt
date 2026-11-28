@@ -79,6 +79,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,18 +102,9 @@ import com.example.ui.UiState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.SyncDialogWindowLayoutDirection
+import com.example.ui.config.UiConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-
-private val SPREADSHEET_MIME_TYPES = arrayOf(
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.ms-excel",
-    "text/csv",
-    "text/comma-separated-values",
-    "application/csv",
-    "text/plain",
-    "*/*"
-)
 
 @Composable
 fun QuizzesScreen(
@@ -120,6 +112,7 @@ fun QuizzesScreen(
     selectedQuiz: QuizTemplate?,
     defaultSchoolName: String = "",
     defaultSubject: String = "",
+    defaultCurriculum: String = "",
     defaultExamTime: String = "",
     pendingPreviewQuizId: String? = null,
     onConsumePendingPreview: () -> Unit = {},
@@ -132,8 +125,9 @@ fun QuizzesScreen(
     onExportPng: (QuizTemplate, Boolean) -> Unit,
     onExportPdf: (QuizTemplate, Boolean) -> Unit,
     onExportExamDocPdf: (QuizTemplate, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
+    onExportExamDocx: (QuizTemplate, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _ -> },
     onExportExcelTemplate: (QuizTemplate, Boolean, Boolean) -> Unit = { _, _, _ -> },
-    onCopyAiPrompt: (QuizTemplate) -> Unit = {},
+    onCopyAiPrompt: (QuizTemplate, String?, String?) -> Unit = { _, _, _ -> },
     onImportExcelIntoQuiz: (Uri, QuizTemplate) -> Unit = { _, _ -> },
     onGenerateShuffledVersions: (
         baseQuiz: QuizTemplate,
@@ -149,17 +143,24 @@ fun QuizzesScreen(
     modifier: Modifier = Modifier
 ) {
     val s = LocalAppStrings.current
-    var templatePreviewQuiz by remember { mutableStateOf<QuizTemplate?>(null) }
-    var examDocPreviewQuiz by remember { mutableStateOf<QuizTemplate?>(null) }
-    var excelAiDialogQuiz by remember { mutableStateOf<QuizTemplate?>(null) }
-    var shuffleDialogQuiz by remember { mutableStateOf<QuizTemplate?>(null) }
-    var deleteConfirmQuiz by remember { mutableStateOf<QuizTemplate?>(null) }
+    var templatePreviewQuizId by rememberSaveable { mutableStateOf<String?>(null) }
+    var examDocPreviewQuizId by rememberSaveable { mutableStateOf<String?>(null) }
+    var excelAiDialogQuizId by rememberSaveable { mutableStateOf<String?>(null) }
+    var shuffleDialogQuizId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteConfirmQuizId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val activeQuizzes = (quizzesState as? UiState.Success)?.data.orEmpty()
+    val templatePreviewQuiz = templatePreviewQuizId?.let { id -> activeQuizzes.firstOrNull { it.id == id } }
+    val examDocPreviewQuiz = examDocPreviewQuizId?.let { id -> activeQuizzes.firstOrNull { it.id == id } }
+    val excelAiDialogQuiz = excelAiDialogQuizId?.let { id -> activeQuizzes.firstOrNull { it.id == id } }
+    val shuffleDialogQuiz = shuffleDialogQuizId?.let { id -> activeQuizzes.firstOrNull { it.id == id } }
+    val deleteConfirmQuiz = deleteConfirmQuizId?.let { id -> activeQuizzes.firstOrNull { it.id == id } }
 
     LaunchedEffect(pendingPreviewQuizId, quizzesState) {
         val targetId = pendingPreviewQuizId ?: return@LaunchedEffect
         val quiz = (quizzesState as? UiState.Success)?.data?.firstOrNull { it.id == targetId }
         if (quiz != null) {
-            examDocPreviewQuiz = quiz
+            examDocPreviewQuizId = quiz.id
             onConsumePendingPreview()
         }
     }
@@ -181,15 +182,15 @@ fun QuizzesScreen(
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = 12.dp,
-                        bottom = 96.dp
+                        start = UiConfig.Layout.ScreenHorizontalPadding,
+                        end = UiConfig.Layout.ScreenHorizontalPadding,
+                        top = UiConfig.Layout.ScreenVerticalPadding,
+                        bottom = UiConfig.Layout.FabBottomPadding
                     ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.ListGap)
                 ) {
                     item(key = "quizzes_header", contentType = "header") {
-                        Column(modifier = Modifier.padding(bottom = 4.dp)) {
+                        Column(modifier = Modifier.padding(bottom = UiConfig.Spacing.Xxs)) {
                             Text(
                                 text = s.quizzesHeading,
                                 style = MaterialTheme.typography.headlineSmall
@@ -214,7 +215,7 @@ fun QuizzesScreen(
                                         modifier = Modifier.testTag("empty_create_quiz_button")
                                     ) {
                                         Icon(Icons.Rounded.Add, contentDescription = null)
-                                        Spacer(Modifier.width(8.dp))
+                                        Spacer(Modifier.width(UiConfig.Spacing.Sm))
                                         Text(s.createQuizTemplate)
                                     }
                                 }
@@ -232,19 +233,20 @@ fun QuizzesScreen(
                                 isSelected = isSelected,
                                 defaultSchoolName = defaultSchoolName,
                                 defaultSubject = defaultSubject,
+                                defaultCurriculum = defaultCurriculum,
                                 defaultExamTime = defaultExamTime,
                                 onSelect = { onSelectQuiz(quiz.id) },
                                 onScan = {
                                     onSelectQuiz(quiz.id)
                                     onNavigateToScan(quiz.id)
                                 },
-                                onPreviewTemplate = { templatePreviewQuiz = quiz },
-                                onPreviewExamDoc = { examDocPreviewQuiz = quiz },
-                                onOpenExcelAi = { excelAiDialogQuiz = quiz },
-                                onOpenShuffle = { shuffleDialogQuiz = quiz },
+                                onPreviewTemplate = { templatePreviewQuizId = quiz.id },
+                                onPreviewExamDoc = { examDocPreviewQuizId = quiz.id },
+                                onOpenExcelAi = { excelAiDialogQuizId = quiz.id },
+                                onOpenShuffle = { shuffleDialogQuizId = quiz.id },
                                 onEditTemplateLayout = { onEditTemplateLayout(quiz) },
                                 onEdit = { onEditQuiz(quiz) },
-                                onDelete = { deleteConfirmQuiz = quiz }
+                                onDelete = { deleteConfirmQuizId = quiz.id }
                             )
                         }
                     }
@@ -258,7 +260,7 @@ fun QuizzesScreen(
             contentColor = MaterialTheme.colorScheme.onPrimary,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(20.dp)
+                .padding(UiConfig.Layout.FabEdgePadding)
                 .testTag("create_quiz_fab")
         ) {
             Icon(Icons.Rounded.Add, contentDescription = s.createQuizTemplate)
@@ -268,7 +270,7 @@ fun QuizzesScreen(
     templatePreviewQuiz?.let { quiz ->
         TemplateExportDialog(
             quiz = quiz,
-            onDismiss = { templatePreviewQuiz = null },
+            onDismiss = { templatePreviewQuizId = null },
             onExportPng = { share -> onExportPng(quiz, share) },
             onExportPdf = { share -> onExportPdf(quiz, share) }
         )
@@ -277,12 +279,16 @@ fun QuizzesScreen(
     excelAiDialogQuiz?.let { quiz ->
         ExcelAiWorkflowDialog(
             quiz = quiz,
-            onDismiss = { excelAiDialogQuiz = null },
+            defaultSubject = defaultSubject,
+            defaultCurriculum = defaultCurriculum,
+            onDismiss = { excelAiDialogQuizId = null },
             onExportExcel = { asXlsx, share -> onExportExcelTemplate(quiz, asXlsx, share) },
-            onCopyAiPrompt = { onCopyAiPrompt(quiz) },
+            onCopyAiPrompt = { subOverride, currOverride ->
+                onCopyAiPrompt(quiz, subOverride, currOverride)
+            },
             onImportFile = { uri ->
                 onImportExcelIntoQuiz(uri, quiz)
-                excelAiDialogQuiz = null
+                excelAiDialogQuizId = null
             }
         )
     }
@@ -292,18 +298,22 @@ fun QuizzesScreen(
             quiz = quiz,
             defaultSchoolName = defaultSchoolName,
             defaultSubject = defaultSubject,
+            defaultCurriculum = defaultCurriculum,
             defaultExamTime = defaultExamTime,
             onOpenTemplateEditor = {
-                examDocPreviewQuiz = null
+                examDocPreviewQuizId = null
                 onEditTemplateLayout(quiz)
             },
             onOpenShuffleVersions = {
-                examDocPreviewQuiz = null
-                shuffleDialogQuiz = quiz
+                examDocPreviewQuizId = null
+                shuffleDialogQuizId = quiz.id
             },
-            onDismiss = { examDocPreviewQuiz = null },
+            onDismiss = { examDocPreviewQuizId = null },
             onExportExamPdf = { includeOmr, includeKey, share ->
                 onExportExamDocPdf(quiz, includeOmr, includeKey, share)
+            },
+            onExportExamDocx = { includeOmr, includeKey, share ->
+                onExportExamDocx(quiz, includeOmr, includeKey, share)
             }
         )
     }
@@ -311,7 +321,7 @@ fun QuizzesScreen(
     shuffleDialogQuiz?.let { quiz ->
         ShuffleVersionsDialog(
             quiz = quiz,
-            onDismiss = { shuffleDialogQuiz = null },
+            onDismiss = { shuffleDialogQuizId = null },
             onGenerate = { versionCount, keepOriginal, shuffleOpts, exportPdf, includeOmr, includeKey, share ->
                 onGenerateShuffledVersions(
                     quiz,
@@ -323,7 +333,7 @@ fun QuizzesScreen(
                     includeKey,
                     share
                 ) {
-                    shuffleDialogQuiz = null
+                    shuffleDialogQuizId = null
                 }
             }
         )
@@ -331,7 +341,7 @@ fun QuizzesScreen(
 
     deleteConfirmQuiz?.let { quiz ->
         AlertDialog(
-            onDismissRequest = { deleteConfirmQuiz = null },
+            onDismissRequest = { deleteConfirmQuizId = null },
             title = { Text(s.deleteQuizTitle) },
             text = {
                 Text("\"${quiz.title}\" (${quiz.studentCount} ${s.gradedUnit})")
@@ -340,14 +350,14 @@ fun QuizzesScreen(
                 TextButton(
                     onClick = {
                         onDeleteQuiz(quiz.id)
-                        deleteConfirmQuiz = null
+                        deleteConfirmQuizId = null
                     }
                 ) {
                     Text(s.delete, color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleteConfirmQuiz = null }) {
+                TextButton(onClick = { deleteConfirmQuizId = null }) {
                     Text(s.cancel)
                 }
             }
@@ -362,6 +372,7 @@ private fun QuizCard(
     isSelected: Boolean,
     defaultSchoolName: String,
     defaultSubject: String,
+    defaultCurriculum: String,
     defaultExamTime: String,
     onSelect: () -> Unit,
     onScan: () -> Unit,
@@ -375,9 +386,9 @@ private fun QuizCard(
 ) {
     val s = LocalAppStrings.current
     val border = if (isSelected) {
-        BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+        BorderStroke(UiConfig.Borders.Selected, MaterialTheme.colorScheme.primary)
     } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        BorderStroke(UiConfig.Borders.Thin, MaterialTheme.colorScheme.outlineVariant)
     }
 
     val scoringLabel = when (quiz.scoringModeEnum()) {
@@ -388,9 +399,10 @@ private fun QuizCard(
 
     val displaySchool = quiz.schoolName.ifBlank { defaultSchoolName }
     val displaySubject = quiz.subject.ifBlank { defaultSubject }
+    val displayCurriculum = quiz.curriculum.ifBlank { defaultCurriculum }
     val displayTime = s.localizedExamTime(quiz.examTime.ifBlank { defaultExamTime })
-    val headerSub = remember(displaySchool, displaySubject, displayTime) {
-        listOf(displaySchool, displaySubject, displayTime)
+    val headerSub = remember(displaySchool, displaySubject, displayCurriculum, displayTime) {
+        listOf(displaySchool, displaySubject, displayCurriculum, displayTime)
             .filter { it.isNotBlank() }
             .joinToString(" • ")
     }
@@ -786,18 +798,20 @@ private fun ExamDocumentExportDialog(
     quiz: QuizTemplate,
     defaultSchoolName: String,
     defaultSubject: String,
+    defaultCurriculum: String,
     defaultExamTime: String,
     onOpenTemplateEditor: () -> Unit,
     onOpenShuffleVersions: () -> Unit,
     onDismiss: () -> Unit,
-    onExportExamPdf: (includeOmrSheetPage: Boolean, includeAnswerKeyPage: Boolean, shareImmediately: Boolean) -> Unit
+    onExportExamPdf: (includeOmrSheetPage: Boolean, includeAnswerKeyPage: Boolean, shareImmediately: Boolean) -> Unit,
+    onExportExamDocx: (includeOmrSheetPage: Boolean, includeAnswerKeyPage: Boolean, shareImmediately: Boolean) -> Unit
 ) {
     val s = LocalAppStrings.current
-    var includeOmrSheetPage by remember(quiz.id) {
+    var includeOmrSheetPage by rememberSaveable(quiz.id) {
         mutableStateOf(quiz.omrPlacementEnum() != OmrBoxPlacement.OFF)
     }
-    var includeAnswerKeyPage by remember { mutableStateOf(false) }
-    var currentPageIndex by remember { mutableIntStateOf(0) }
+    var includeAnswerKeyPage by rememberSaveable(quiz.id) { mutableStateOf(false) }
+    var currentPageIndex by rememberSaveable(quiz.id) { mutableIntStateOf(0) }
 
     val pages by produceState<List<Bitmap>?>(
         initialValue = null,
@@ -832,12 +846,12 @@ private fun ExamDocumentExportDialog(
         SyncDialogWindowLayoutDirection()
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .heightIn(max = 780.dp),
-            shape = RoundedCornerShape(24.dp),
+                .fillMaxWidth(UiConfig.Dialog.WideWidthFraction)
+                .heightIn(max = UiConfig.Dialog.ViewerMaxHeight),
+            shape = RoundedCornerShape(UiConfig.Dialog.CornerRadius),
             color = MaterialTheme.colorScheme.surface
         ) {
-            Column(modifier = Modifier.padding(18.dp)) {
+            Column(modifier = Modifier.padding(UiConfig.Dialog.Padding)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -848,6 +862,7 @@ private fun ExamDocumentExportDialog(
                         val meta = listOf(
                             quiz.schoolName.ifBlank { defaultSchoolName },
                             quiz.subject.ifBlank { defaultSubject },
+                            quiz.curriculum.ifBlank { defaultCurriculum },
                             s.localizedExamTime(quiz.examTime.ifBlank { defaultExamTime }),
                             quiz.templateCode
                         ).filter { it.isNotBlank() }.joinToString(" • ")
@@ -964,7 +979,7 @@ private fun ExamDocumentExportDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(UiConfig.Spacing.Md))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -975,10 +990,10 @@ private fun ExamDocumentExportDialog(
                         modifier = Modifier
                             .weight(1f)
                             .testTag("export_exam_a4_save_button"),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(UiConfig.Shapes.ButtonSecondary)
                     ) {
                         Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(UiConfig.Spacing.Xs))
                         Text(s.saveA4Pdf, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Button(
@@ -986,27 +1001,73 @@ private fun ExamDocumentExportDialog(
                         modifier = Modifier
                             .weight(1f)
                             .testTag("export_exam_a4_share_button"),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(UiConfig.Shapes.ButtonSecondary)
                     ) {
                         Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(UiConfig.Spacing.Xs))
                         Text(s.shareA4Pdf, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
+
+                Spacer(Modifier.height(UiConfig.Spacing.Sm))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onExportExamDocx(includeOmrSheetPage, includeAnswerKeyPage, false) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("export_exam_docx_save_button"),
+                        shape = RoundedCornerShape(UiConfig.Shapes.ButtonSecondary)
+                    ) {
+                        Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(UiConfig.Spacing.Xs))
+                        Text(s.saveWordDocx, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    FilledTonalButton(
+                        onClick = { onExportExamDocx(includeOmrSheetPage, includeAnswerKeyPage, true) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("export_exam_docx_share_button"),
+                        shape = RoundedCornerShape(UiConfig.Shapes.ButtonSecondary)
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(UiConfig.Spacing.Xs))
+                        Text(s.shareWordDocx, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+
+                Spacer(Modifier.height(UiConfig.Spacing.Xs))
+                Text(
+                    text = s.examDocWordNote,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ExcelAiWorkflowDialog(
     quiz: QuizTemplate,
+    defaultSubject: String,
+    defaultCurriculum: String,
     onDismiss: () -> Unit,
     onExportExcel: (asXlsx: Boolean, shareImmediately: Boolean) -> Unit,
-    onCopyAiPrompt: () -> Unit,
+    onCopyAiPrompt: (overrideSubject: String?, overrideCurriculum: String?) -> Unit,
     onImportFile: (Uri) -> Unit
 ) {
     val s = LocalAppStrings.current
+    var subjectInput by rememberSaveable(quiz.id) {
+        mutableStateOf(quiz.subject.ifBlank { defaultSubject })
+    }
+    var curriculumInput by rememberSaveable(quiz.id) {
+        mutableStateOf(quiz.curriculum.ifBlank { defaultCurriculum })
+    }
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -1022,16 +1083,16 @@ private fun ExcelAiWorkflowDialog(
         SyncDialogWindowLayoutDirection()
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .heightIn(max = 760.dp),
-            shape = RoundedCornerShape(24.dp),
+                .fillMaxWidth(UiConfig.Dialog.StandardWidthFraction)
+                .heightIn(max = UiConfig.Dialog.ViewerMaxHeight),
+            shape = RoundedCornerShape(UiConfig.Dialog.CornerRadius),
             color = MaterialTheme.colorScheme.surface
         ) {
             Column(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(UiConfig.Dialog.Padding),
+                verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.SectionGap)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1056,15 +1117,70 @@ private fun ExcelAiWorkflowDialog(
                 )
 
                 Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f),
+                    shape = RoundedCornerShape(UiConfig.Shapes.SubCard),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(UiConfig.Spacing.Md),
+                        verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Sm)
+                    ) {
+                        Text(
+                            text = s.aiContextHint,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        OutlinedTextField(
+                            value = subjectInput,
+                            onValueChange = {
+                                if (it.length <= UiConfig.Inputs.MaxShortNameLength) subjectInput = it
+                            },
+                            label = { Text(s.subjectLabel) },
+                            placeholder = { Text(s.defaultSubjectPlaceholder) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ai_dialog_subject_input")
+                        )
+                        OutlinedTextField(
+                            value = curriculumInput,
+                            onValueChange = {
+                                if (it.length <= UiConfig.Inputs.MaxCurriculumLength) curriculumInput = it
+                            },
+                            label = { Text(s.curriculumLabel) },
+                            placeholder = { Text(s.curriculumPlaceholder) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ai_dialog_curriculum_input")
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Xs),
+                            verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Xxs)
+                        ) {
+                            s.curriculumDefaultPresets.forEachIndexed { idx, preset ->
+                                FilterChip(
+                                    selected = curriculumInput.equals(preset, ignoreCase = true),
+                                    onClick = { curriculumInput = preset },
+                                    label = { Text(preset) },
+                                    modifier = Modifier.testTag("ai_dialog_curriculum_preset_$idx")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(UiConfig.Shapes.SubCard),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = s.excelColumnsSummary,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(12.dp)
+                        modifier = Modifier.padding(UiConfig.Spacing.Md)
                     )
                 }
 
@@ -1131,15 +1247,20 @@ private fun ExcelAiWorkflowDialog(
                 }
 
                 FilledTonalButton(
-                    onClick = onCopyAiPrompt,
+                    onClick = {
+                        onCopyAiPrompt(
+                            subjectInput.trim().ifBlank { null },
+                            curriculumInput.trim().ifBlank { null }
+                        )
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .minimumInteractiveComponentSize()
                         .testTag("dialog_copy_ai_prompt_btn"),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(UiConfig.Shapes.ButtonSecondary)
                 ) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(UiConfig.Spacing.Sm))
                     Text(s.copyAiPromptBtn)
                 }
 
@@ -1153,15 +1274,15 @@ private fun ExcelAiWorkflowDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Button(
-                    onClick = { importLauncher.launch(SPREADSHEET_MIME_TYPES) },
+                    onClick = { importLauncher.launch(UiConfig.SpreadsheetMimeTypes) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 50.dp)
+                        .heightIn(min = UiConfig.Spacing.PrimaryCtaHeight)
                         .testTag("dialog_import_excel_csv_btn"),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(UiConfig.Shapes.ButtonPrimary)
                 ) {
                     Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(19.dp))
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(UiConfig.Spacing.Sm))
                     Text(s.importExcelCsvBtn)
                 }
             }
@@ -1185,13 +1306,13 @@ private fun ShuffleVersionsDialog(
     ) -> Unit
 ) {
     val s = LocalAppStrings.current
-    var versionCount by remember { mutableIntStateOf(3) }
-    var keepVersionAOriginal by remember { mutableStateOf(true) }
-    var shuffleOptions by remember { mutableStateOf(true) }
-    var includeOmrPage by remember(quiz.id) {
+    var versionCount by rememberSaveable(quiz.id) { mutableIntStateOf(UiConfig.ExamBounds.DefaultVersionCount) }
+    var keepVersionAOriginal by rememberSaveable(quiz.id) { mutableStateOf(true) }
+    var shuffleOptions by rememberSaveable(quiz.id) { mutableStateOf(true) }
+    var includeOmrPage by rememberSaveable(quiz.id) {
         mutableStateOf(quiz.omrPlacementEnum() != OmrBoxPlacement.OFF)
     }
-    var includeAnswerKeyPage by remember { mutableStateOf(true) }
+    var includeAnswerKeyPage by rememberSaveable(quiz.id) { mutableStateOf(true) }
 
     val versionLettersPreview = remember(versionCount) {
         (0 until versionCount).joinToString(", ") { ('A' + it).toString() }
@@ -1204,16 +1325,16 @@ private fun ShuffleVersionsDialog(
         SyncDialogWindowLayoutDirection()
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .heightIn(max = 760.dp),
-            shape = RoundedCornerShape(24.dp),
+                .fillMaxWidth(UiConfig.Dialog.StandardWidthFraction)
+                .heightIn(max = UiConfig.Dialog.StandardMaxHeight),
+            shape = RoundedCornerShape(UiConfig.Dialog.CornerRadius),
             color = MaterialTheme.colorScheme.surface
         ) {
             Column(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(UiConfig.Dialog.Padding),
+                verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Md)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1245,11 +1366,11 @@ private fun ShuffleVersionsDialog(
                     Text(s.versionCountLabel, style = MaterialTheme.typography.titleMedium)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Xs)
                     ) {
                         IconButton(
-                            onClick = { if (versionCount > 2) versionCount-- },
-                            enabled = versionCount > 2,
+                            onClick = { if (versionCount > UiConfig.ExamBounds.MinVersions) versionCount-- },
+                            enabled = versionCount > UiConfig.ExamBounds.MinVersions,
                             modifier = Modifier.testTag("dec_version_count_btn")
                         ) {
                             Icon(Icons.Rounded.Remove, contentDescription = "Decrease versions")
@@ -1260,8 +1381,8 @@ private fun ShuffleVersionsDialog(
                             fontWeight = FontWeight.Bold
                         )
                         IconButton(
-                            onClick = { if (versionCount < 26) versionCount++ },
-                            enabled = versionCount < 26,
+                            onClick = { if (versionCount < UiConfig.ExamBounds.MaxVersions) versionCount++ },
+                            enabled = versionCount < UiConfig.ExamBounds.MaxVersions,
                             modifier = Modifier.testTag("inc_version_count_btn")
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = "Increase versions")
@@ -1270,10 +1391,10 @@ private fun ShuffleVersionsDialog(
                 }
 
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Sm),
+                    verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Xs)
                 ) {
-                    listOf(2, 3, 4, 6, 8).forEach { preset ->
+                    UiConfig.ExamBounds.VersionPresets.forEach { preset ->
                         FilterChip(
                             selected = versionCount == preset,
                             onClick = { versionCount = preset },

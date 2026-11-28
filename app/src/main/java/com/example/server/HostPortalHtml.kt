@@ -156,6 +156,7 @@ internal object HostPortalHtml {
         <div class="grid-3">
           <label class="field"><span id="lblTitle">Exam Title *</span><input id="bTitle" oninput="onMetaInput()" placeholder="e.g. Biology Midterm" /></label>
           <label class="field"><span id="lblSubject">Subject</span><input id="bSubject" oninput="onMetaInput()" placeholder="e.g. Biology" /></label>
+          <label class="field"><span id="lblCurriculum">Curriculum / Track</span><input id="bCurriculum" oninput="onMetaInput()" placeholder="e.g. Cambridge IGCSE / Ministry" /></label>
           <label class="field"><span id="lblSchool">School / Institution</span><input id="bSchool" oninput="onMetaInput()" placeholder="e.g. Al-Noor Academy" /></label>
           <label class="field"><span id="lblTime">Exam Duration / Time</span><input id="bTime" oninput="onMetaInput()" placeholder="e.g. 1 hour / ساعة واحدة" /></label>
           <label class="field"><span id="lblCode">Template Code</span><input id="bCode" oninput="onMetaInput()" placeholder="QG-1001" /></label>
@@ -334,6 +335,7 @@ internal object HostPortalHtml {
         </div>
         <div class="row-wrap">
           <button class="btn btn-primary" onclick="downloadA4Pdf()" id="btnDlA4">Download A4 Exam PDF</button>
+          <button class="btn" onclick="downloadWordDocx()" id="btnDlDocx">Word Exam (.docx)</button>
           <button class="btn" onclick="downloadQuizResource('template.png')" id="btnDlPng">OMR PNG Sheet</button>
           <button class="btn" onclick="downloadQuizResource('template.pdf')" id="btnDlOmrPdf">OMR PDF Strips</button>
           <button class="btn" onclick="downloadQuizResource('template.xlsx')" id="btnDlXlsx">Excel (.xlsx)</button>
@@ -391,6 +393,7 @@ internal object HostPortalHtml {
         <div class="grid-3">
           <label class="field"><span id="sSchoolLbl">School / Institution</span><input id="sSchool" placeholder="e.g. Al-Noor Academy" /></label>
           <label class="field"><span id="sSubjectLbl">Default Subject</span><input id="sSubject" placeholder="e.g. Mathematics" /></label>
+          <label class="field"><span id="sCurriculumLbl">Default Curriculum</span><input id="sCurriculum" placeholder="e.g. National Curriculum / IGCSE / IB" /></label>
           <label class="field"><span id="sTimeLbl">Default Exam Time</span>
             <div class="row-wrap">
               <input id="sTime" placeholder="e.g. 1 hour / ساعة واحدة" style="flex:1;min-width:140px" />
@@ -465,7 +468,7 @@ internal object HostPortalHtml {
   <script>
     let quizzes = [];
     let customTypes = [];
-    let hostSettings = { schoolName:'', defaultSubject:'', examTime:'1 hour', examTimePresets:['1 hour','1.5 hours','2 hours','3 hours'], defaultScoringMode:'PARTIAL_CREDIT', defaultPointsPerQuestion:1.0 };
+    let hostSettings = { schoolName:'', defaultSubject:'', defaultCurriculum:'', examTime:'1 hour', examTimePresets:['1 hour','1.5 hours','2 hours','3 hours'], defaultScoringMode:'PARTIAL_CREDIT', defaultPointsPerQuestion:1.0 };
     let selectedId = null;
     let draft = null;
     let dirty = false;
@@ -604,6 +607,7 @@ internal object HostPortalHtml {
         title: '',
         schoolName: hostSettings.schoolName || '',
         subject: hostSettings.defaultSubject || '',
+        curriculum: hostSettings.defaultCurriculum || '',
         examTime: hostSettings.examTime || (lang === 'ar' ? 'ساعة واحدة' : '1 hour'),
         questionCount: qCount,
         choicesPerQuestion: 4,
@@ -748,6 +752,7 @@ internal object HostPortalHtml {
       // Builder metadata inputs
       document.getElementById('bTitle').value = draft.title || '';
       document.getElementById('bSubject').value = draft.subject || '';
+      document.getElementById('bCurriculum').value = draft.curriculum || '';
       document.getElementById('bSchool').value = draft.schoolName || '';
       document.getElementById('bTime').value = draft.examTime || '';
       document.getElementById('bCode').value = draft.templateCode || '';
@@ -792,6 +797,7 @@ internal object HostPortalHtml {
     function onMetaInput(){
       draft.title = document.getElementById('bTitle').value;
       draft.subject = document.getElementById('bSubject').value;
+      draft.curriculum = document.getElementById('bCurriculum').value;
       draft.schoolName = document.getElementById('bSchool').value;
       draft.examTime = document.getElementById('bTime').value;
       draft.templateCode = document.getElementById('bCode').value;
@@ -1186,6 +1192,14 @@ internal object HostPortalHtml {
       window.location.href = '/api/quizzes/' + encodeURIComponent(id) + '/exam.pdf?includeOmr=' + incOmr + '&includeKey=' + incKey;
     }
 
+    async function downloadWordDocx(){
+      const id = await ensureSavedId();
+      if (!id) return;
+      const incOmr = document.getElementById('chkIncOmr').checked ? '1' : '0';
+      const incKey = document.getElementById('chkIncKey').checked ? '1' : '0';
+      window.location.href = '/api/quizzes/' + encodeURIComponent(id) + '/exam.docx?includeOmr=' + incOmr + '&includeKey=' + incKey;
+    }
+
     async function copyAiPrompt(){
       const id = await ensureSavedId();
       if (!id) return;
@@ -1291,6 +1305,7 @@ internal object HostPortalHtml {
     function populateSettingsForm(){
       document.getElementById('sSchool').value = hostSettings.schoolName || '';
       document.getElementById('sSubject').value = hostSettings.defaultSubject || '';
+      document.getElementById('sCurriculum').value = hostSettings.defaultCurriculum || '';
       document.getElementById('sTime').value = hostSettings.examTime || (lang === 'ar' ? 'ساعة واحدة' : '1 hour');
       document.getElementById('sScoring').value = hostSettings.defaultScoringMode || 'PARTIAL_CREDIT';
       document.getElementById('sPts').value = hostSettings.defaultPointsPerQuestion || 1.0;
@@ -1302,6 +1317,7 @@ internal object HostPortalHtml {
       const payload = {
         schoolName: document.getElementById('sSchool').value,
         defaultSubject: document.getElementById('sSubject').value,
+        defaultCurriculum: document.getElementById('sCurriculum').value,
         examTime: document.getElementById('sTime').value,
         examTimePresets: presets,
         defaultScoringMode: document.getElementById('sScoring').value,

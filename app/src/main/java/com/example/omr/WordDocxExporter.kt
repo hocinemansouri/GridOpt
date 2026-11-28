@@ -40,12 +40,18 @@ object WordDocxExporter {
         val qCount = effectiveQuiz.questionCount.toInt().coerceIn(1, 60)
         val placements = QuizTemplate.sanitizeLabelPlacements(effectiveQuiz.labelPlacements)
 
+        val fieldCfg = effectiveQuiz.effectiveOmrFieldConfig()
+
         val hasArabic = sequence {
             yield(school)
             yield(subject)
             yield(curriculum)
             yield(examTime)
             yield(effectiveQuiz.title)
+            yield(fieldCfg.customTitleLabel)
+            yield(fieldCfg.customNameLabel)
+            yield(fieldCfg.customIdLabel)
+            yield(fieldCfg.customScoreLabel)
             for (q in 1..qCount) {
                 val c = effectiveQuiz.questionContents[q.toString()]
                 if (c != null) {
@@ -155,7 +161,21 @@ object WordDocxExporter {
             }
         } else examTime
 
-        fun isVisible(id: ExamLabelId): Boolean = placements[id] != ExamLabelZone.HIDDEN
+        val fieldCfg = quiz.effectiveOmrFieldConfig()
+        fun isVisible(id: ExamLabelId): Boolean {
+            if (placements[id] == ExamLabelZone.HIDDEN) return false
+            return when (id) {
+                ExamLabelId.SCHOOL_NAME -> fieldCfg.showSchoolName
+                ExamLabelId.EXAM_TITLE -> fieldCfg.showTitle
+                ExamLabelId.SUBJECT -> fieldCfg.showSubject
+                ExamLabelId.EXAM_TIME -> fieldCfg.showExamTime
+                ExamLabelId.TEMPLATE_CODE -> fieldCfg.showCode
+                ExamLabelId.STUDENT_NAME -> fieldCfg.showStudentName
+                ExamLabelId.STUDENT_ID -> fieldCfg.showStudentId
+                ExamLabelId.SCORE_BOX -> fieldCfg.showScoreBox
+                ExamLabelId.PAGE_NUMBER -> true
+            }
+        }
 
         // Header Table (School, Title, Code, Subject, Curriculum, Duration, Student Name, ID, Score)
         val topLeft = buildList {
@@ -167,16 +187,16 @@ object WordDocxExporter {
                 add(if (hasArabic) "المنهج: $curriculum" else "Curriculum: $curriculum")
             }
         }
+        val customScoreLabel = fieldCfg.customScoreLabel.trim().ifBlank {
+            if (hasArabic) "الدرجة" else "Score"
+        }.trimEnd(':', '：')
         val topRight = buildList {
             if (isVisible(ExamLabelId.TEMPLATE_CODE)) add(quiz.templateCode)
             if (isVisible(ExamLabelId.EXAM_TIME) && displayExamTime.isNotBlank()) {
                 add(if (hasArabic) "المدة: ${arNum(displayExamTime)}" else "Time: $displayExamTime")
             }
             if (isVisible(ExamLabelId.SCORE_BOX)) {
-                add(
-                    if (hasArabic) arNum("الدرجة: ____ / ${quiz.maxScore()}")
-                    else "Score: ____ / ${quiz.maxScore()}"
-                )
+                add(arNum("$customScoreLabel: ____ / ${quiz.maxScore()}"))
             }
         }
 
@@ -215,7 +235,9 @@ object WordDocxExporter {
         }
 
         if (isVisible(ExamLabelId.EXAM_TITLE)) {
-            val titleTxt = quiz.title.ifBlank { if (hasArabic) "نموذج اختبار" else "Examination Paper" }
+            val titleTxt = fieldCfg.customTitleLabel.trim().ifBlank {
+                quiz.title.ifBlank { if (hasArabic) "نموذج اختبار" else "Examination Paper" }
+            }
             sb.append(
                 paragraphXml(
                     text = titleTxt,
@@ -230,12 +252,18 @@ object WordDocxExporter {
             )
         }
 
+        val customNameLabel = fieldCfg.customNameLabel.trim().ifBlank {
+            if (hasArabic) "اسم الطالب" else "Student Name"
+        }.trimEnd(':', '：')
+        val customIdLabel = fieldCfg.customIdLabel.trim().ifBlank {
+            if (hasArabic) "الرقم" else "ID"
+        }.trimEnd(':', '：')
         val studentLineParts = buildList {
             if (isVisible(ExamLabelId.STUDENT_NAME)) {
-                add(if (hasArabic) "اسم الطالب: ___________________________" else "Student Name: ___________________________")
+                add("$customNameLabel: ___________________________")
             }
             if (isVisible(ExamLabelId.STUDENT_ID)) {
-                add(if (hasArabic) "الرقم: ______________" else "ID: ______________")
+                add("$customIdLabel: ______________")
             }
         }
         if (studentLineParts.isNotEmpty()) {
@@ -276,6 +304,7 @@ object WordDocxExporter {
         }
 
         // Exam Questions Section
+        val qCount = quiz.questionCount.toInt().coerceIn(1, 60)
         val questionsHeading = if (hasArabic) {
             arNum("الأسئلة ($qCount سؤال)")
         } else {

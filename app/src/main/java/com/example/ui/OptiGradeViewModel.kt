@@ -36,8 +36,10 @@ import com.example.omr.SheetSpec
 import com.example.omr.TemplateExporter
 import com.example.server.HostServerState
 import com.example.server.MobileHostServer
+import com.example.ui.config.UiConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -60,6 +62,37 @@ sealed interface UiState<out T> {
     data class Error(val message: String) : UiState<Nothing>
 }
 
+enum class BatchItemStatus {
+    QUEUED,
+    PROCESSING,
+    READY,
+    NEEDS_CHECK,
+    FAILED
+}
+
+data class BatchScanQueueItem(
+    val id: String,
+    val quiz: QuizTemplate,
+    val sequenceNumber: Int,
+    val status: BatchItemStatus = BatchItemStatus.QUEUED,
+    val scanOutput: OmrScanOutput? = null,
+    val previewBitmap: Bitmap? = null,
+    val annotatedBitmap: Bitmap? = null,
+    val editableAnswers: Map<Int, List<String>> = emptyMap(),
+    val editableTextAnswers: Map<Int, String> = emptyMap(),
+    val croppedTextBoxes: Map<Int, Bitmap> = emptyMap(),
+    val studentName: String = "",
+    val studentCode: String = "",
+    val classId: String = "",
+    val className: String = "",
+    val studentId: String = "",
+    val score: Double = 0.0,
+    val maxScore: Double = 0.0,
+    val percentage: Double = 0.0,
+    val errorMessage: String? = null,
+    val capturedAtMillis: Long = System.currentTimeMillis()
+)
+
 data class PendingScanReview(
     val quiz: QuizTemplate,
     val scanOutput: OmrScanOutput,
@@ -72,7 +105,8 @@ data class PendingScanReview(
     val studentCode: String = "",
     val classId: String = "",
     val className: String = "",
-    val studentId: String = ""
+    val studentId: String = "",
+    val batchItemId: String? = null
 )
 
 class OptiGradeViewModel(
@@ -248,6 +282,21 @@ class OptiGradeViewModel(
     private val _pendingReview = MutableStateFlow<PendingScanReview?>(null)
     val pendingReview: StateFlow<PendingScanReview?> = _pendingReview.asStateFlow()
 
+    private val _isBatchMode = MutableStateFlow(false)
+    val isBatchMode: StateFlow<Boolean> = _isBatchMode.asStateFlow()
+
+    private val _batchAutoAssignRoster = MutableStateFlow(true)
+    val batchAutoAssignRoster: StateFlow<Boolean> = _batchAutoAssignRoster.asStateFlow()
+
+    private val _batchQueue = MutableStateFlow<List<BatchScanQueueItem>>(emptyList())
+    val batchQueue: StateFlow<List<BatchScanQueueItem>> = _batchQueue.asStateFlow()
+
+    private val _lastBatchCapturedSeq = MutableStateFlow(0)
+    val lastBatchCapturedSeq: StateFlow<Int> = _lastBatchCapturedSeq.asStateFlow()
+
+    private var nextBatchSequence = 1
+    private val batchJobChannel = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
@@ -280,6 +329,17 @@ class OptiGradeViewModel(
 
     init {
         prefs.registerOnSharedPreferenceChangeListener(prefsListener)
+        viewModelScope.launch {
+            for (job in batchJobChannel) {
+                try {
+                    job()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Sequential batch processing item failed", t)
+                }
+            }
+        }
     }
 
     fun toggleLanguage() {
@@ -504,6 +564,8 @@ class OptiGradeViewModel(
             _isBusy.value = false
             result.onSuccess {
                 if (_selectedQuizId.value == quizId) _selectedQuizId.value = null
+                if (_pendingReview.value?.quiz?.id == quizId) _pendingReview.value = null
+                _batchQueue.value = _batchQueue.value.filterNot { it.quiz.id == quizId }
                 _statusMessage.value = if (_isArabic.value) "تم حذف الاختبار ونتائجه" else "Quiz and associated results deleted"
             }.onFailure { err ->
                 _statusMessage.value = err.localizedMessage ?: "Failed to delete quiz"
@@ -810,6 +872,41 @@ class OptiGradeViewModel(
 
     fun commitPendingScanResult() {
         val review = _pendingReview.value ?: return
+        val batchId = review.batchItemId
+        if (batchId != null) {
+            val eval = OmrGrader.grade(review.quiz, review.editableAnswers, review.editableTextAnswers)
+            val updatedSeq = _batchQueue.value.firstOrNull { it.id == batchId }?.sequenceNumber ?: 0
+            val fallbackName = if (_isArabic.value) "طالب #$updatedSeq" else "Student #$updatedSeq"
+            _batchQueue.value = _batchQueue.value.map { item ->
+                if (item.id == batchId) {
+                    item.copy(
+                        status = BatchItemStatus.READY,
+                        editableAnswers = review.editableAnswers,
+                        editableTextAnswers = review.editableTextAnswers,
+                        annotatedBitmap = review.annotatedBitmap ?: item.annotatedBitmap,
+                        studentName = review.studentName.trim().ifBlank { fallbackName },
+                        studentCode = review.studentCode.trim(),
+                        classId = review.classId,
+                        className = review.className,
+                        studentId = review.studentId,
+                        score = eval.score,
+                        maxScore = eval.maxScore,
+                        percentage = eval.percentage,
+                        errorMessage = null
+                    )
+                } else {
+                    item
+                }
+            }
+            _pendingReview.value = null
+            _statusMessage.value = if (_isArabic.value) {
+                formatArabicNumerals("تم تحديث الورقة #$updatedSeq في قائمة الانتظار", _arabicNumeralStyle.value)
+            } else {
+                "Updated queued sheet #$updatedSeq"
+            }
+            return
+        }
+
         val name = review.studentName.trim().ifBlank { "Student #${review.quiz.studentCount + 1}" }
         val resultId = UUID.randomUUID().toString()
 
@@ -848,6 +945,482 @@ class OptiGradeViewModel(
                 }
             }.onFailure { err ->
                 _statusMessage.value = err.localizedMessage ?: "Failed to save scan result"
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Batch Processing Mode (Sequential Camera / Multi-Photo -> Analytics Queue)
+    // -------------------------------------------------------------------------
+
+    fun setBatchMode(enabled: Boolean) {
+        _isBatchMode.value = enabled
+        if (!enabled) {
+            _lastBatchCapturedSeq.value = 0
+        }
+    }
+
+    fun setBatchAutoAssignRoster(enabled: Boolean) {
+        _batchAutoAssignRoster.value = enabled
+    }
+
+    fun enqueueLiveFrameInBatch(
+        quiz: QuizTemplate,
+        scanOut: OmrScanOutput,
+        capturedBitmap: Bitmap?
+    ) {
+        if (scanOut.status != ScanStatus.LOCKED_AND_GRADED || capturedBitmap == null) return
+        if (_batchQueue.value.size >= UiConfig.Scanner.MaxBatchQueueSize) {
+            _statusMessage.value = if (_isArabic.value) {
+                "طابور الدفعة ممتلئ. أرسل الأوراق الحالية للتحليلات أولاً."
+            } else {
+                "Batch queue full. Sync queued sheets to Analytics first."
+            }
+            return
+        }
+
+        val itemId = UUID.randomUUID().toString()
+        val seq = nextBatchSequence++
+        _lastBatchCapturedSeq.value = seq
+
+        val placeholder = BatchScanQueueItem(
+            id = itemId,
+            quiz = quiz,
+            sequenceNumber = seq,
+            status = BatchItemStatus.QUEUED,
+            studentName = if (_isArabic.value) "طالب #$seq" else "Student #$seq",
+            studentCode = "STU-${quiz.studentCount + seq + 100}"
+        )
+        _batchQueue.value = _batchQueue.value + placeholder
+
+        batchJobChannel.trySend {
+            processBatchBitmapItem(
+                itemId = itemId,
+                quiz = quiz,
+                sequenceNumber = seq,
+                rawBitmap = capturedBitmap,
+                precomputedOut = scanOut
+            )
+        }
+    }
+
+    fun enqueuePhotoUrisForBatch(
+        context: Context,
+        uris: List<Uri>,
+        quiz: QuizTemplate
+    ) {
+        if (uris.isEmpty()) return
+        val availableSlots = (UiConfig.Scanner.MaxBatchQueueSize - _batchQueue.value.size).coerceAtLeast(0)
+        if (availableSlots == 0) {
+            _statusMessage.value = if (_isArabic.value) {
+                "طابور الدفعة ممتلئ."
+            } else {
+                "Batch queue is full."
+            }
+            return
+        }
+        val acceptedUris = uris.take(availableSlots)
+        val placeholders = acceptedUris.map {
+            val seq = nextBatchSequence++
+            BatchScanQueueItem(
+                id = UUID.randomUUID().toString(),
+                quiz = quiz,
+                sequenceNumber = seq,
+                status = BatchItemStatus.QUEUED,
+                studentName = if (_isArabic.value) "طالب #$seq" else "Student #$seq",
+                studentCode = "STU-${quiz.studentCount + seq + 100}"
+            )
+        }
+        _batchQueue.value = _batchQueue.value + placeholders
+        placeholders.lastOrNull()?.let { _lastBatchCapturedSeq.value = it.sequenceNumber }
+
+        acceptedUris.zip(placeholders).forEach { (uri, holder) ->
+            batchJobChannel.trySend {
+                val bmp = withContext(Dispatchers.IO) {
+                    TemplateExporter.decodeSampledBitmapFromUri(
+                        context = context,
+                        uri = uri,
+                        maxDimensionPx = UiConfig.Scanner.BatchBitmapMaxDimPx
+                    )
+                }
+                if (bmp == null) {
+                    updateBatchItem(holder.id) { current ->
+                        current.copy(
+                            status = BatchItemStatus.FAILED,
+                            errorMessage = if (_isArabic.value) {
+                                "تعذّر فتح الصورة"
+                            } else {
+                                "Could not open image"
+                            }
+                        )
+                    }
+                } else {
+                    processBatchBitmapItem(
+                        itemId = holder.id,
+                        quiz = quiz,
+                        sequenceNumber = holder.sequenceNumber,
+                        rawBitmap = bmp,
+                        precomputedOut = null
+                    )
+                }
+            }
+        }
+    }
+
+    fun enqueueSampleScanInBatch(quiz: QuizTemplate) {
+        if (_batchQueue.value.size >= UiConfig.Scanner.MaxBatchQueueSize) return
+        val itemId = UUID.randomUUID().toString()
+        val seq = nextBatchSequence++
+        _lastBatchCapturedSeq.value = seq
+
+        val placeholder = BatchScanQueueItem(
+            id = itemId,
+            quiz = quiz,
+            sequenceNumber = seq,
+            status = BatchItemStatus.QUEUED,
+            studentName = if (_isArabic.value) "طالب #$seq" else "Student #$seq",
+            studentCode = "STU-${quiz.studentCount + seq + 100}"
+        )
+        _batchQueue.value = _batchQueue.value + placeholder
+
+        batchJobChannel.trySend {
+            updateBatchItem(itemId) { it.copy(status = BatchItemStatus.PROCESSING) }
+            val spec = SheetSpec.fromQuiz(quiz)
+            val simBundle = withContext(Dispatchers.Default) {
+                val simulatedAnswers = linkedMapOf<Int, List<String>>()
+                val simulatedTextAnswers = linkedMapOf<Int, String>()
+                for (q in 1..spec.questionCount) {
+                    val fmt = quiz.resolveQuestionFormat(q)
+                    when {
+                        fmt.isTextAnswer -> {
+                            val expected = quiz.textAnswerKeys[q.toString()]
+                                ?.split('|', ',')
+                                ?.firstOrNull()
+                                ?.trim()
+                                .orEmpty()
+                                .ifBlank { "Sample Answer" }
+                            simulatedAnswers[q] = emptyList()
+                            simulatedTextAnswers[q] = if ((q + seq) % 5 == 0) "Wrong response" else expected
+                        }
+                        fmt.isYesNo -> {
+                            val keyChoices = quiz.answerKey[q.toString()].orEmpty().ifEmpty { listOf("Y") }
+                            simulatedAnswers[q] = if ((q + seq) % 5 == 0) {
+                                listOf(if (keyChoices.first() == "Y") "N" else "Y")
+                            } else {
+                                keyChoices
+                            }
+                        }
+                        else -> {
+                            val opts = fmt.options
+                            val keyChoices = quiz.answerKey[q.toString()].orEmpty()
+                                .filter { it in opts }
+                                .ifEmpty { listOf(opts.firstOrNull() ?: "A") }
+                            simulatedAnswers[q] = if ((q + seq) % 5 == 0) {
+                                listOf(opts[(opts.indexOf(keyChoices.first()).coerceAtLeast(0) + 1) % opts.size])
+                            } else {
+                                keyChoices
+                            }
+                        }
+                    }
+                }
+                val tilt = ((seq % 4) - 1.5f) * 1.4f
+                val bmp = TemplateExporter.renderSimulatedFilledSheetBitmap(
+                    quiz = quiz,
+                    studentAnswers = simulatedAnswers,
+                    studentTextAnswers = simulatedTextAnswers,
+                    tiltDegrees = tilt,
+                    addLightingGradient = true
+                )
+                bmp to simulatedTextAnswers
+            }
+            processBatchBitmapItem(
+                itemId = itemId,
+                quiz = quiz,
+                sequenceNumber = seq,
+                rawBitmap = simBundle.first,
+                precomputedOut = null,
+                initialTextAnswers = simBundle.second
+            )
+        }
+    }
+
+    private suspend fun processBatchBitmapItem(
+        itemId: String,
+        quiz: QuizTemplate,
+        sequenceNumber: Int,
+        rawBitmap: Bitmap,
+        precomputedOut: OmrScanOutput?,
+        initialTextAnswers: Map<Int, String> = emptyMap()
+    ) {
+        if (_batchQueue.value.none { it.id == itemId }) return
+        updateBatchItem(itemId) { it.copy(status = BatchItemStatus.PROCESSING) }
+
+        val spec = SheetSpec.fromQuiz(quiz)
+        val assignment = allocateBatchRosterAssignment(quiz.id, itemId, sequenceNumber)
+
+        val cvResult = withContext(Dispatchers.Default) {
+            val initialOut = precomputedOut ?: OmrScannerEngine.scanBitmap(rawBitmap, spec)
+            if (initialOut.status == ScanStatus.LOCKED_AND_GRADED) {
+                val zoneBmp = OmrScannerEngine.extractAlignedSheetBitmap(rawBitmap, initialOut, spec)
+                val finalOut = if (zoneBmp != null) {
+                    OmrScannerEngine.scanBitmap(zoneBmp, spec).takeIf {
+                        it.status == ScanStatus.LOCKED_AND_GRADED
+                    } ?: initialOut
+                } else {
+                    initialOut
+                }
+                val displayBmp = if (zoneBmp != null && finalOut !== initialOut) zoneBmp else rawBitmap
+                val crops = OmrScannerEngine.cropTextBoxSnapshots(displayBmp, finalOut, spec)
+                val annotated = TemplateExporter.renderAnnotatedSheetBitmap(
+                    displayBmp, finalOut, quiz, finalOut.detectedAnswers
+                )
+                val eval = OmrGrader.grade(quiz, finalOut.detectedAnswers, initialTextAnswers)
+                Triple(finalOut, Triple(displayBmp, crops, annotated), eval)
+            } else {
+                Triple(initialOut, Triple(rawBitmap, emptyMap<Int, Bitmap>(), null), null)
+            }
+        }
+
+        val (finalOut, visuals, eval) = cvResult
+        val (displayBmp, crops, annotated) = visuals
+        updateBatchItem(itemId) { current ->
+            if (finalOut.status == ScanStatus.LOCKED_AND_GRADED && eval != null) {
+                val needsCheck = finalOut.ambiguousQuestions.isNotEmpty() || finalOut.confidence < 0.72f
+                current.copy(
+                    status = if (needsCheck) BatchItemStatus.NEEDS_CHECK else BatchItemStatus.READY,
+                    scanOutput = finalOut,
+                    previewBitmap = displayBmp,
+                    annotatedBitmap = annotated,
+                    editableAnswers = finalOut.detectedAnswers,
+                    editableTextAnswers = initialTextAnswers,
+                    croppedTextBoxes = crops,
+                    studentName = assignment.studentName,
+                    studentCode = assignment.studentCode,
+                    classId = assignment.classId,
+                    className = assignment.className,
+                    studentId = assignment.studentId,
+                    score = eval.score,
+                    maxScore = eval.maxScore,
+                    percentage = eval.percentage,
+                    errorMessage = null
+                )
+            } else {
+                current.copy(
+                    status = BatchItemStatus.FAILED,
+                    scanOutput = finalOut,
+                    previewBitmap = displayBmp,
+                    errorMessage = if (_isArabic.value) {
+                        "تعذّر قفل الزوايا الأربع للورقة #$sequenceNumber"
+                    } else {
+                        "4 corner markers not locked for sheet #$sequenceNumber"
+                    }
+                )
+            }
+        }
+    }
+
+    private data class BatchRosterAssignment(
+        val studentName: String,
+        val studentCode: String,
+        val classId: String,
+        val className: String,
+        val studentId: String
+    )
+
+    private suspend fun allocateBatchRosterAssignment(
+        quizId: String,
+        currentItemId: String,
+        sequenceNumber: Int
+    ): BatchRosterAssignment {
+        val preselected = selectedRosterStudent.value
+        if (preselected != null) {
+            _selectedRosterStudentId.value = null
+            return BatchRosterAssignment(
+                studentName = preselected.fullName,
+                studentCode = preselected.studentCode,
+                classId = preselected.classId,
+                className = preselected.className,
+                studentId = preselected.id
+            )
+        }
+
+        val currentClsId = _selectedClassId.value
+        val activeCls = selectedClass.value
+        if (_batchAutoAssignRoster.value) {
+            val allClasses = repository.getAllClassesOnce()
+            val resolvedClass = activeCls
+                ?: if (currentClsId != null) allClasses.firstOrNull { it.id == currentClsId }
+                else allClasses.singleOrNull()
+            if (resolvedClass != null) {
+                val roster = repository.getStudentsForClassOnce(resolvedClass.id)
+                if (roster.isNotEmpty()) {
+                    val savedResults = repository.getResultsForQuizOnce(quizId)
+                    val usedIds = (savedResults.mapNotNull { it.studentId.takeIf(String::isNotBlank) } +
+                        _batchQueue.value
+                            .filter { it.id != currentItemId && it.quiz.id == quizId && it.status != BatchItemStatus.FAILED }
+                            .mapNotNull { it.studentId.takeIf(String::isNotBlank) })
+                        .toSet()
+                    val usedNames = (savedResults.map { it.studentName.trim().lowercase() } +
+                        _batchQueue.value
+                            .filter { it.id != currentItemId && it.quiz.id == quizId && it.status != BatchItemStatus.FAILED }
+                            .map { it.studentName.trim().lowercase() })
+                        .toSet()
+                    val nextStudent = roster.firstOrNull { st ->
+                        st.id !in usedIds && st.fullName.trim().lowercase() !in usedNames
+                    }
+                    if (nextStudent != null) {
+                        return BatchRosterAssignment(
+                            studentName = nextStudent.fullName,
+                            studentCode = nextStudent.studentCode,
+                            classId = nextStudent.classId,
+                            className = nextStudent.className.ifBlank { resolvedClass.name },
+                            studentId = nextStudent.id
+                        )
+                    }
+                }
+                return BatchRosterAssignment(
+                    studentName = if (_isArabic.value) "طالب #$sequenceNumber" else "Student #$sequenceNumber",
+                    studentCode = "STU-${sequenceNumber + 100}",
+                    classId = resolvedClass.id,
+                    className = resolvedClass.name,
+                    studentId = ""
+                )
+            }
+        }
+
+        return BatchRosterAssignment(
+            studentName = if (_isArabic.value) "طالب #$sequenceNumber" else "Student #$sequenceNumber",
+            studentCode = "STU-${sequenceNumber + 100}",
+            classId = activeCls?.id.orEmpty(),
+            className = activeCls?.name.orEmpty(),
+            studentId = ""
+        )
+    }
+
+    private fun updateBatchItem(
+        itemId: String,
+        transform: (BatchScanQueueItem) -> BatchScanQueueItem
+    ) {
+        _batchQueue.value = _batchQueue.value.map { item ->
+            if (item.id == itemId) transform(item) else item
+        }
+    }
+
+    fun inspectBatchItem(itemId: String) {
+        val item = _batchQueue.value.firstOrNull { it.id == itemId } ?: return
+        val out = item.scanOutput ?: return
+        _pendingReview.value = PendingScanReview(
+            quiz = item.quiz,
+            scanOutput = out,
+            previewBitmap = item.previewBitmap,
+            editableAnswers = item.editableAnswers,
+            editableTextAnswers = item.editableTextAnswers,
+            croppedTextBoxes = item.croppedTextBoxes,
+            annotatedBitmap = item.annotatedBitmap,
+            studentName = item.studentName,
+            studentCode = item.studentCode,
+            classId = item.classId,
+            className = item.className,
+            studentId = item.studentId,
+            batchItemId = item.id
+        )
+    }
+
+    fun removeBatchItem(itemId: String) {
+        _batchQueue.value = _batchQueue.value.filterNot { it.id == itemId }
+        if (_pendingReview.value?.batchItemId == itemId) {
+            _pendingReview.value = null
+        }
+    }
+
+    fun clearBatchQueue(quizId: String? = null) {
+        _batchQueue.value = if (quizId == null) {
+            emptyList()
+        } else {
+            _batchQueue.value.filterNot { it.quiz.id == quizId }
+        }
+        val activePendingBatch = _pendingReview.value?.batchItemId
+        if (activePendingBatch != null && (quizId == null || _pendingReview.value?.quiz?.id == quizId)) {
+            _pendingReview.value = null
+        }
+    }
+
+    fun commitBatchQueueToAnalytics(
+        quizId: String? = null,
+        onComplete: (Int) -> Unit = {}
+    ) {
+        if (_isBusy.value) return
+        val targets = _batchQueue.value.filter { item ->
+            (quizId == null || item.quiz.id == quizId) &&
+                (item.status == BatchItemStatus.READY || item.status == BatchItemStatus.NEEDS_CHECK)
+        }
+        if (targets.isEmpty()) {
+            _statusMessage.value = if (_isArabic.value) {
+                "لا توجد أوراق جاهزة في قائمة انتظار الدفعة"
+            } else {
+                "No ready sheets in batch queue to sync"
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _isBusy.value = true
+            val committedIds = mutableSetOf<String>()
+            var lastFailure: Throwable? = null
+
+            for (item in targets) {
+                val resultId = UUID.randomUUID().toString()
+                val savedPath = withContext(Dispatchers.IO) {
+                    item.previewBitmap?.let { bmp ->
+                        runCatching { TemplateExporter.saveCapturedSheetBitmap(appContext, resultId, bmp) }
+                            .getOrDefault("")
+                    }.orEmpty()
+                }
+                val resolvedName = item.studentName.trim().ifBlank {
+                    if (_isArabic.value) "طالب #${item.sequenceNumber}" else "Student #${item.sequenceNumber}"
+                }
+                val scanResult = OmrGrader.toScanResult(
+                    quiz = item.quiz,
+                    studentName = resolvedName,
+                    studentCode = item.studentCode.trim(),
+                    answers = item.editableAnswers,
+                    confidence = item.scanOutput?.confidence?.toDouble() ?: 0.9,
+                    textAnswers = item.editableTextAnswers,
+                    sheetImagePath = savedPath,
+                    existingId = resultId,
+                    classId = item.classId,
+                    className = item.className,
+                    studentId = item.studentId
+                )
+                val saveRes = repository.saveScanResult(scanResult)
+                if (saveRes.isSuccess) {
+                    committedIds += item.id
+                } else {
+                    lastFailure = saveRes.exceptionOrNull()
+                }
+            }
+
+            if (committedIds.isNotEmpty()) {
+                _batchQueue.value = _batchQueue.value.filterNot { it.id in committedIds }
+                val activeBatchReview = _pendingReview.value?.batchItemId
+                if (activeBatchReview != null && activeBatchReview in committedIds) {
+                    _pendingReview.value = null
+                }
+            }
+            _isBusy.value = false
+
+            if (committedIds.isNotEmpty()) {
+                _statusMessage.value = if (_isArabic.value) {
+                    formatArabicNumerals(
+                        "تمت مزامنة ${committedIds.size} ورقة مع النتائج والتحليلات",
+                        _arabicNumeralStyle.value
+                    )
+                } else {
+                    "Synced ${committedIds.size} sheet(s) to Results & Analytics"
+                }
+                onComplete(committedIds.size)
+            } else {
+                _statusMessage.value = lastFailure?.localizedMessage ?: "Failed to sync batch queue"
             }
         }
     }
