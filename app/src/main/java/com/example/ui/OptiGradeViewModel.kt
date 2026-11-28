@@ -17,15 +17,20 @@ import com.example.data.model.CustomQuestionType
 import com.example.data.model.QuestionType
 import com.example.data.model.QuizAnalytics
 import com.example.data.model.QuizTemplate
+import com.example.data.model.RosterStudent
 import com.example.data.model.ScanResult
+import com.example.data.model.SchoolClass
 import com.example.data.model.ScoringMode
 import com.example.i18n.formatArabicNumerals
 import com.example.omr.ExamSpreadsheetCodec
+import com.example.omr.ExamVersionGenerator
 import com.example.omr.ExportOutcome
 import com.example.omr.ImportedExamResult
 import com.example.omr.OmrGrader
 import com.example.omr.OmrScanOutput
 import com.example.omr.OmrScannerEngine
+import com.example.omr.ParsedRosterPreview
+import com.example.omr.RosterSpreadsheetCodec
 import com.example.omr.ScanStatus
 import com.example.omr.SheetSpec
 import com.example.omr.TemplateExporter
@@ -39,6 +44,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -63,7 +69,10 @@ data class PendingScanReview(
     val croppedTextBoxes: Map<Int, Bitmap> = emptyMap(),
     val annotatedBitmap: Bitmap? = null,
     val studentName: String = "",
-    val studentCode: String = ""
+    val studentCode: String = "",
+    val classId: String = "",
+    val className: String = "",
+    val studentId: String = ""
 )
 
 class OptiGradeViewModel(
@@ -107,6 +116,11 @@ class OptiGradeViewModel(
         prefs.getString(KEY_DEFAULT_SUBJECT, "").orEmpty()
     )
     val defaultSubject: StateFlow<String> = _defaultSubject.asStateFlow()
+
+    private val _defaultCurriculum = MutableStateFlow(
+        prefs.getString(KEY_DEFAULT_CURRICULUM, "").orEmpty()
+    )
+    val defaultCurriculum: StateFlow<String> = _defaultCurriculum.asStateFlow()
 
     private val _defaultExamTime = MutableStateFlow(
         resolveInitialExamTime(
@@ -177,6 +191,54 @@ class OptiGradeViewModel(
     val selectedAnalytics: StateFlow<QuizAnalytics?> = combine(selectedQuiz, resultsState) { quiz, rState ->
         val res = (rState as? UiState.Success)?.data.orEmpty()
         quiz?.let { AnalyticsCalculator.compute(it, res) }
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = null
+        )
+
+    val classesState: StateFlow<UiState<List<SchoolClass>>> = repository.observeClasses()
+        .map<List<SchoolClass>, UiState<List<SchoolClass>>> { UiState.Success(it) }
+        .catch { error ->
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Error observing classes", error)
+            emit(UiState.Error(error.localizedMessage ?: "Failed to load classes"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
+
+    val studentsState: StateFlow<UiState<List<RosterStudent>>> = repository.observeStudents()
+        .map<List<RosterStudent>, UiState<List<RosterStudent>>> { UiState.Success(it) }
+        .catch { error ->
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Error observing students", error)
+            emit(UiState.Error(error.localizedMessage ?: "Failed to load students"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
+
+    private val _selectedClassId = MutableStateFlow<String?>(null)
+    val selectedClass: StateFlow<SchoolClass?> = combine(classesState, _selectedClassId) { cState, selId ->
+        val list = (cState as? UiState.Success)?.data.orEmpty()
+        if (selId == null) null else list.firstOrNull { it.id == selId }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = null
+    )
+
+    private val _selectedRosterStudentId = MutableStateFlow<String?>(null)
+    val selectedRosterStudent: StateFlow<RosterStudent?> = combine(studentsState, _selectedRosterStudentId) { sState, stId ->
+        val list = (sState as? UiState.Success)?.data.orEmpty()
+        if (stId == null) null else list.firstOrNull { it.id == stId }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -199,6 +261,7 @@ class OptiGradeViewModel(
         when (key) {
             KEY_SCHOOL_NAME -> _defaultSchoolName.value = sp.getString(KEY_SCHOOL_NAME, "").orEmpty()
             KEY_DEFAULT_SUBJECT -> _defaultSubject.value = sp.getString(KEY_DEFAULT_SUBJECT, "").orEmpty()
+            KEY_DEFAULT_CURRICULUM -> _defaultCurriculum.value = sp.getString(KEY_DEFAULT_CURRICULUM, "").orEmpty()
             KEY_EXAM_TIME -> _defaultExamTime.value = resolveInitialExamTime(
                 saved = sp.getString(KEY_EXAM_TIME, null),
                 arabic = _isArabic.value
@@ -261,16 +324,24 @@ class OptiGradeViewModel(
             .apply()
     }
 
-    fun updateExamHeaderDefaults(schoolName: String, subject: String, examTime: String) {
+    fun updateExamHeaderDefaults(
+        schoolName: String,
+        subject: String,
+        examTime: String,
+        curriculum: String = _defaultCurriculum.value
+    ) {
         val cleanSchool = schoolName.take(80)
         val cleanSubject = subject.take(80)
+        val cleanCurriculum = curriculum.take(120)
         val cleanTime = examTime.take(40)
         _defaultSchoolName.value = cleanSchool
         _defaultSubject.value = cleanSubject
+        _defaultCurriculum.value = cleanCurriculum
         _defaultExamTime.value = cleanTime
         prefs.edit()
             .putString(KEY_SCHOOL_NAME, cleanSchool)
             .putString(KEY_DEFAULT_SUBJECT, cleanSubject)
+            .putString(KEY_DEFAULT_CURRICULUM, cleanCurriculum)
             .putString(KEY_EXAM_TIME, cleanTime)
             .apply()
     }
@@ -345,6 +416,22 @@ class OptiGradeViewModel(
         _selectedQuizId.value = quizId
     }
 
+    fun selectClass(classId: String?) {
+        _selectedClassId.value = classId
+        val st = selectedRosterStudent.value
+        if (st != null && classId != null && st.classId != classId) {
+            _selectedRosterStudentId.value = null
+        }
+    }
+
+    fun selectRosterStudent(studentId: String?) {
+        _selectedRosterStudentId.value = studentId
+        val st = (studentsState.value as? UiState.Success)?.data?.firstOrNull { it.id == studentId }
+        if (st != null) {
+            _selectedClassId.value = st.classId
+        }
+    }
+
     fun clearStatusMessage() {
         _statusMessage.value = null
     }
@@ -383,6 +470,7 @@ class OptiGradeViewModel(
             val normalized = quiz.copy(
                 schoolName = quiz.schoolName.ifBlank { _defaultSchoolName.value.trim() },
                 subject = quiz.subject.ifBlank { _defaultSubject.value.trim() },
+                curriculum = quiz.curriculum.ifBlank { _defaultCurriculum.value.trim() },
                 examTime = quiz.examTime.ifBlank { _defaultExamTime.value.trim() }
             )
             val result: Result<QuizTemplate> = if (isNew) {
@@ -423,66 +511,123 @@ class OptiGradeViewModel(
         }
     }
 
-    fun processBitmapForGrading(bitmap: Bitmap, quiz: QuizTemplate) {
+    fun processPhotoUriForGrading(context: Context, uri: Uri, quiz: QuizTemplate) {
+        if (_isBusy.value) return
         viewModelScope.launch {
             _isBusy.value = true
-            val spec = SheetSpec.fromQuiz(quiz)
-            val triple = withContext(Dispatchers.Default) {
-                val scanOut = OmrScannerEngine.scanBitmap(bitmap, spec)
-                if (scanOut.status == ScanStatus.LOCKED_AND_GRADED) {
-                    val crops = OmrScannerEngine.cropTextBoxSnapshots(bitmap, scanOut, spec)
-                    val annotated = TemplateExporter.renderAnnotatedSheetBitmap(
-                        bitmap, scanOut, quiz, scanOut.detectedAnswers
-                    )
-                    Triple(scanOut, crops, annotated)
-                } else {
-                    Triple(scanOut, emptyMap<Int, Bitmap>(), null)
-                }
+            val bitmap = withContext(Dispatchers.IO) {
+                TemplateExporter.decodeSampledBitmapFromUri(context, uri, maxDimensionPx = 1800)
             }
-            _isBusy.value = false
-            val (scanOut, crops, annotated) = triple
-            if (scanOut.status == ScanStatus.LOCKED_AND_GRADED) {
-                _pendingReview.value = PendingScanReview(
-                    quiz = quiz,
-                    scanOutput = scanOut,
-                    previewBitmap = bitmap,
-                    editableAnswers = scanOut.detectedAnswers,
-                    croppedTextBoxes = crops,
-                    annotatedBitmap = annotated
-                )
-            } else {
+            if (bitmap == null) {
+                _isBusy.value = false
                 _statusMessage.value = if (_isArabic.value) {
-                    "تعذّر اكتشاف علامات الزوايا الأربع. ضع الورقة داخل الإطار وحاول مجدداً."
+                    "تعذّر فتح الصورة المحددة"
                 } else {
-                    "Could not detect all 4 corner markers. Align sheet inside frame and try again."
+                    "Could not open selected image"
                 }
+                return@launch
+            }
+            gradeBitmapInternal(bitmap, quiz)
+        }
+    }
+
+    fun processBitmapForGrading(bitmap: Bitmap, quiz: QuizTemplate) {
+        if (_isBusy.value) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            gradeBitmapInternal(bitmap, quiz)
+        }
+    }
+
+    private suspend fun gradeBitmapInternal(bitmap: Bitmap, quiz: QuizTemplate) {
+        val spec = SheetSpec.fromQuiz(quiz)
+        val bundle = withContext(Dispatchers.Default) {
+            val initialOut = OmrScannerEngine.scanBitmap(bitmap, spec)
+            if (initialOut.status == ScanStatus.LOCKED_AND_GRADED) {
+                val zoneBitmap = OmrScannerEngine.extractAlignedSheetBitmap(bitmap, initialOut, spec)
+                val finalOut = if (zoneBitmap != null) {
+                    OmrScannerEngine.scanBitmap(zoneBitmap, spec).takeIf {
+                        it.status == ScanStatus.LOCKED_AND_GRADED
+                    } ?: initialOut
+                } else {
+                    initialOut
+                }
+                val displayBmp = if (zoneBitmap != null && finalOut !== initialOut) zoneBitmap else bitmap
+                val crops = OmrScannerEngine.cropTextBoxSnapshots(displayBmp, finalOut, spec)
+                val annotated = TemplateExporter.renderAnnotatedSheetBitmap(
+                    displayBmp, finalOut, quiz, finalOut.detectedAnswers
+                )
+                Pair(finalOut, Triple(displayBmp, crops, annotated))
+            } else {
+                Pair(initialOut, Triple(bitmap, emptyMap<Int, Bitmap>(), null))
+            }
+        }
+        _isBusy.value = false
+        val (scanOut, visuals) = bundle
+        val (displayBmp, crops, annotated) = visuals
+        val activeStudent = selectedRosterStudent.value
+        val activeCls = selectedClass.value
+        if (scanOut.status == ScanStatus.LOCKED_AND_GRADED) {
+            _pendingReview.value = PendingScanReview(
+                quiz = quiz,
+                scanOutput = scanOut,
+                previewBitmap = displayBmp,
+                editableAnswers = scanOut.detectedAnswers,
+                croppedTextBoxes = crops,
+                annotatedBitmap = annotated,
+                studentName = activeStudent?.fullName.orEmpty(),
+                studentCode = activeStudent?.studentCode.orEmpty(),
+                classId = activeStudent?.classId ?: activeCls?.id.orEmpty(),
+                className = activeStudent?.className ?: activeCls?.name.orEmpty(),
+                studentId = activeStudent?.id.orEmpty()
+            )
+        } else {
+            _statusMessage.value = if (_isArabic.value) {
+                "تعذّر اكتشاف علامات الزوايا الأربع. ضع الورقة داخل الإطار وحاول مجدداً."
+            } else {
+                "Could not detect all 4 corner markers. Align sheet inside frame and try again."
             }
         }
     }
 
     fun setPendingScanFromLiveFrame(quiz: QuizTemplate, scanOut: OmrScanOutput, capturedBitmap: Bitmap?) {
         if (scanOut.status != ScanStatus.LOCKED_AND_GRADED) return
+        if (_pendingReview.value != null || _isBusy.value) return
         viewModelScope.launch {
+            _isBusy.value = true
             val spec = SheetSpec.fromQuiz(quiz)
-            val (crops, annotated) = withContext(Dispatchers.Default) {
-                if (capturedBitmap != null) {
-                    val c = OmrScannerEngine.cropTextBoxSnapshots(capturedBitmap, scanOut, spec)
-                    val a = TemplateExporter.renderAnnotatedSheetBitmap(
-                        capturedBitmap, scanOut, quiz, scanOut.detectedAnswers
-                    )
-                    c to a
-                } else {
-                    emptyMap<Int, Bitmap>() to null
-                }
+            val captured = withContext(Dispatchers.Default) {
+                if (capturedBitmap == null) return@withContext null
+                val zoneBmp = OmrScannerEngine.extractAlignedSheetBitmap(capturedBitmap, scanOut, spec)
+                    ?: return@withContext null
+                val zoneScan = OmrScannerEngine.scanBitmap(zoneBmp, spec)
+                if (zoneScan.status != ScanStatus.LOCKED_AND_GRADED) return@withContext null
+                val crops = OmrScannerEngine.cropTextBoxSnapshots(zoneBmp, zoneScan, spec)
+                val annotated = TemplateExporter.renderAnnotatedSheetBitmap(
+                    zoneBmp, zoneScan, quiz, zoneScan.detectedAnswers
+                )
+                Triple(zoneScan, zoneBmp, crops to annotated)
             }
-            _pendingReview.value = PendingScanReview(
-                quiz = quiz,
-                scanOutput = scanOut,
-                previewBitmap = capturedBitmap,
-                editableAnswers = scanOut.detectedAnswers,
-                croppedTextBoxes = crops,
-                annotatedBitmap = annotated
-            )
+            _isBusy.value = false
+            val activeStudent = selectedRosterStudent.value
+            val activeCls = selectedClass.value
+            if (captured != null) {
+                val (zoneScan, zoneBmp, extras) = captured
+                val (crops, annotated) = extras
+                _pendingReview.value = PendingScanReview(
+                    quiz = quiz,
+                    scanOutput = zoneScan,
+                    previewBitmap = zoneBmp,
+                    editableAnswers = zoneScan.detectedAnswers,
+                    croppedTextBoxes = crops,
+                    annotatedBitmap = annotated,
+                    studentName = activeStudent?.fullName.orEmpty(),
+                    studentCode = activeStudent?.studentCode.orEmpty(),
+                    classId = activeStudent?.classId ?: activeCls?.id.orEmpty(),
+                    className = activeStudent?.className ?: activeCls?.name.orEmpty(),
+                    studentId = activeStudent?.id.orEmpty()
+                )
+            }
         }
     }
 
@@ -554,6 +699,8 @@ class OptiGradeViewModel(
             _isBusy.value = false
             val (bmp, scanOut, extras) = resultBundle
             val (simText, crops, annotated) = extras
+            val activeStudent = selectedRosterStudent.value
+            val activeCls = selectedClass.value
             if (scanOut.status == ScanStatus.LOCKED_AND_GRADED) {
                 _pendingReview.value = PendingScanReview(
                     quiz = quiz,
@@ -563,8 +710,13 @@ class OptiGradeViewModel(
                     editableTextAnswers = simText,
                     croppedTextBoxes = crops,
                     annotatedBitmap = annotated,
-                    studentName = if (_isArabic.value) "طالب تجريبي" else "Sample Student",
-                    studentCode = "STU-${quiz.studentCount + 101}"
+                    studentName = activeStudent?.fullName
+                        ?: if (_isArabic.value) "طالب تجريبي" else "Sample Student",
+                    studentCode = activeStudent?.studentCode
+                        ?: "STU-${quiz.studentCount + 101}",
+                    classId = activeStudent?.classId ?: activeCls?.id.orEmpty(),
+                    className = activeStudent?.className ?: activeCls?.name.orEmpty(),
+                    studentId = activeStudent?.id.orEmpty()
                 )
             } else {
                 _statusMessage.value = "Sample sheet alignment check failed"
@@ -589,16 +741,17 @@ class OptiGradeViewModel(
             if (optionLetter in existing) existing.remove(optionLetter) else existing.add(optionLetter)
             updated[questionNumber] = existing.sorted()
         }
-        val baseBmp = current.previewBitmap
-        val newAnnotated = if (baseBmp != null) {
-            TemplateExporter.renderAnnotatedSheetBitmap(baseBmp, current.scanOutput, current.quiz, updated)
-        } else {
-            current.annotatedBitmap
+        _pendingReview.value = current.copy(editableAnswers = updated)
+        val baseBmp = current.previewBitmap ?: return
+        viewModelScope.launch {
+            val newAnnotated = withContext(Dispatchers.Default) {
+                TemplateExporter.renderAnnotatedSheetBitmap(baseBmp, current.scanOutput, current.quiz, updated)
+            }
+            val latest = _pendingReview.value
+            if (latest != null && latest.scanOutput === current.scanOutput && latest.editableAnswers == updated) {
+                _pendingReview.value = latest.copy(annotatedBitmap = newAnnotated)
+            }
         }
-        _pendingReview.value = current.copy(
-            editableAnswers = updated,
-            annotatedBitmap = newAnnotated
-        )
     }
 
     fun updatePendingTextAnswer(questionNumber: Int, text: String) {
@@ -614,7 +767,41 @@ class OptiGradeViewModel(
 
     fun updatePendingStudentInfo(name: String, code: String) {
         val current = _pendingReview.value ?: return
-        _pendingReview.value = current.copy(studentName = name, studentCode = code)
+        val editedManually = name != current.studentName || code != current.studentCode
+        _pendingReview.value = current.copy(
+            studentName = name,
+            studentCode = code,
+            studentId = if (editedManually && current.studentId.isNotBlank() && name.trim().isEmpty()) "" else current.studentId
+        )
+    }
+
+    fun selectPendingRosterStudent(student: RosterStudent?) {
+        val current = _pendingReview.value ?: return
+        if (student == null) {
+            _pendingReview.value = current.copy(
+                studentName = "",
+                studentCode = "",
+                studentId = ""
+            )
+        } else {
+            _pendingReview.value = current.copy(
+                studentName = student.fullName,
+                studentCode = student.studentCode,
+                classId = student.classId,
+                className = student.className,
+                studentId = student.id
+            )
+        }
+    }
+
+    fun selectPendingClass(schoolClass: SchoolClass?) {
+        val current = _pendingReview.value ?: return
+        val clearStudent = current.classId != (schoolClass?.id.orEmpty())
+        _pendingReview.value = current.copy(
+            classId = schoolClass?.id.orEmpty(),
+            className = schoolClass?.name.orEmpty(),
+            studentId = if (clearStudent) "" else current.studentId
+        )
     }
 
     fun dismissPendingReview() {
@@ -642,11 +829,17 @@ class OptiGradeViewModel(
                 confidence = review.scanOutput.confidence.toDouble(),
                 textAnswers = review.editableTextAnswers,
                 sheetImagePath = savedPath,
-                existingId = resultId
+                existingId = resultId,
+                classId = review.classId,
+                className = review.className,
+                studentId = review.studentId
             )
             val res = repository.saveScanResult(scanResult)
             _isBusy.value = false
             res.onSuccess {
+                if (_selectedRosterStudentId.value == review.studentId && review.studentId.isNotBlank()) {
+                    _selectedRosterStudentId.value = null
+                }
                 _pendingReview.value = null
                 _statusMessage.value = if (_isArabic.value) {
                     "تم حفظ ${scanResult.studentName}: ${scanResult.score}/${scanResult.maxScore} (${scanResult.percentage}%)"
@@ -676,7 +869,10 @@ class OptiGradeViewModel(
             confidence = existing.confidence,
             textAnswers = updatedTextAnswers,
             sheetImagePath = existing.sheetImagePath,
-            existingId = existing.id
+            existingId = existing.id,
+            classId = existing.classId,
+            className = existing.className,
+            studentId = existing.studentId
         )
         viewModelScope.launch {
             _isBusy.value = true
@@ -797,6 +993,45 @@ class OptiGradeViewModel(
         }
     }
 
+    fun exportExamDocx(
+        context: Context,
+        quiz: QuizTemplate,
+        includeOmrSheetImage: Boolean,
+        includeAnswerKeyPage: Boolean,
+        shareImmediately: Boolean
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val outcome = runCatching {
+                withContext(Dispatchers.IO) {
+                    TemplateExporter.exportExamDocx(
+                        context = context,
+                        quiz = quiz,
+                        fallbackSchoolName = _defaultSchoolName.value,
+                        fallbackSubject = _defaultSubject.value,
+                        fallbackCurriculum = _defaultCurriculum.value,
+                        fallbackExamTime = _defaultExamTime.value,
+                        includeOmrSheetImage = includeOmrSheetImage,
+                        includeAnswerKeyPage = includeAnswerKeyPage,
+                        arabicNumeralStyle = _arabicNumeralStyle.value
+                    )
+                }
+            }
+            _isBusy.value = false
+            outcome.onSuccess { out ->
+                _latestExport.value = out
+                _statusMessage.value = if (out.savedToPublicFolder) {
+                    "Word (.docx) -> Downloads/OptiGrade/${out.fileName}"
+                } else {
+                    "Word (.docx): ${out.fileName}"
+                }
+                if (shareImmediately) TemplateExporter.shareFile(context, out)
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "Failed to export Word (.docx)"
+            }
+        }
+    }
+
     fun exportAnalyticsPdf(context: Context, quiz: QuizTemplate, analytics: QuizAnalytics, results: List<ScanResult>) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -864,14 +1099,30 @@ class OptiGradeViewModel(
         }
     }
 
-    fun copyAiTemplatePrompt(context: Context, quiz: QuizTemplate) {
-        val text = ExamSpreadsheetCodec.buildAiPromptTemplate(quiz, isArabic = _isArabic.value)
+    fun copyAiTemplatePrompt(
+        context: Context,
+        quiz: QuizTemplate,
+        overrideSubject: String? = null,
+        overrideCurriculum: String? = null
+    ) {
+        val effectiveQuiz = quiz.copy(
+            subject = overrideSubject?.trim()?.takeIf { it.isNotBlank() } ?: quiz.subject,
+            curriculum = overrideCurriculum?.trim()?.takeIf { it.isNotBlank() } ?: quiz.curriculum
+        )
+        val text = ExamSpreadsheetCodec.buildAiPromptTemplate(
+            quiz = effectiveQuiz,
+            isArabic = _isArabic.value,
+            fallbackSubject = _defaultSubject.value,
+            fallbackCurriculum = _defaultCurriculum.value,
+            fallbackSchoolName = _defaultSchoolName.value,
+            fallbackExamTime = _defaultExamTime.value
+        )
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.setPrimaryClip(ClipData.newPlainText("OptiGrade AI Template", text))
         _statusMessage.value = if (_isArabic.value) {
-            "تم نسخ قالب الأسئلة وتعليمات الذكاء الاصطناعي"
+            "تم نسخ قالب الأسئلة وتعليمات المادة والمنهج"
         } else {
-            "AI template prompt & columns copied to clipboard"
+            "AI prompt with subject, curriculum & table copied"
         }
     }
 
@@ -937,6 +1188,7 @@ class OptiGradeViewModel(
             val updated = imported.updatedQuiz.copy(
                 schoolName = imported.updatedQuiz.schoolName.ifBlank { _defaultSchoolName.value.trim() },
                 subject = imported.updatedQuiz.subject.ifBlank { _defaultSubject.value.trim() },
+                curriculum = imported.updatedQuiz.curriculum.ifBlank { _defaultCurriculum.value.trim() },
                 examTime = imported.updatedQuiz.examTime.ifBlank { _defaultExamTime.value.trim() }
             )
             val saveRes = if (updated.id.isBlank()) {
@@ -966,6 +1218,281 @@ class OptiGradeViewModel(
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Exam Shuffled Multi-Version Generator (Anti-Cheating)
+    // -------------------------------------------------------------------------
+
+    fun generateShuffledVersions(
+        context: Context,
+        baseQuiz: QuizTemplate,
+        versionCount: Int,
+        keepVersionAOriginal: Boolean,
+        shuffleOptions: Boolean,
+        exportMultiPdf: Boolean,
+        includeOmrPage: Boolean,
+        includeAnswerKeyPage: Boolean,
+        shareImmediately: Boolean,
+        onComplete: (List<QuizTemplate>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val enrichedBase = baseQuiz.copy(
+                schoolName = baseQuiz.schoolName.ifBlank { _defaultSchoolName.value.trim() },
+                subject = baseQuiz.subject.ifBlank { _defaultSubject.value.trim() },
+                curriculum = baseQuiz.curriculum.ifBlank { _defaultCurriculum.value.trim() },
+                examTime = baseQuiz.examTime.ifBlank { _defaultExamTime.value.trim() }
+            )
+            val generated = withContext(Dispatchers.Default) {
+                ExamVersionGenerator.generateVersions(
+                    baseQuiz = enrichedBase,
+                    versionCount = versionCount,
+                    keepVersionAOriginal = keepVersionAOriginal,
+                    shuffleOptions = shuffleOptions,
+                    isArabic = _isArabic.value
+                )
+            }
+            val savedVersions = mutableListOf<QuizTemplate>()
+            var saveError: Throwable? = null
+            for (ver in generated) {
+                val res = repository.saveQuiz(ver)
+                if (res.isSuccess) {
+                    val newId = res.getOrThrow()
+                    savedVersions += repository.getQuizById(newId) ?: ver.copy(id = newId)
+                } else {
+                    saveError = res.exceptionOrNull()
+                    break
+                }
+            }
+            if (saveError != null || savedVersions.isEmpty()) {
+                _isBusy.value = false
+                _statusMessage.value = saveError?.localizedMessage ?: "Failed to generate exam versions"
+                return@launch
+            }
+            _selectedQuizId.value = savedVersions.first().id
+
+            if (exportMultiPdf) {
+                val exportOutcome = runCatching {
+                    withContext(Dispatchers.IO) {
+                        TemplateExporter.exportMultiVersionExamPdf(
+                            context = context,
+                            quizzes = savedVersions,
+                            fallbackSchoolName = _defaultSchoolName.value,
+                            fallbackSubject = _defaultSubject.value,
+                            fallbackExamTime = _defaultExamTime.value,
+                            includeOmrSheetPage = includeOmrPage,
+                            includeAnswerKeyPage = includeAnswerKeyPage,
+                            arabicNumeralStyle = _arabicNumeralStyle.value
+                        )
+                    }
+                }
+                _isBusy.value = false
+                exportOutcome.onSuccess { out ->
+                    _latestExport.value = out
+                    _statusMessage.value = if (_isArabic.value) {
+                        formatArabicNumerals(
+                            "تم إنشاء ${savedVersions.size} نماذج وتصدير PDF: ${out.fileName}",
+                            _arabicNumeralStyle.value
+                        )
+                    } else {
+                        "Generated ${savedVersions.size} versions -> ${out.fileName}"
+                    }
+                    if (shareImmediately) TemplateExporter.shareFile(context, out)
+                    onComplete(savedVersions)
+                }.onFailure { err ->
+                    _statusMessage.value = err.localizedMessage ?: "Versions saved, but PDF export failed"
+                    onComplete(savedVersions)
+                }
+            } else {
+                _isBusy.value = false
+                _statusMessage.value = if (_isArabic.value) {
+                    formatArabicNumerals(
+                        "تم إنشاء وحفظ ${savedVersions.size} نماذج للاختبار",
+                        _arabicNumeralStyle.value
+                    )
+                } else {
+                    "Generated & saved ${savedVersions.size} shuffled exam versions"
+                }
+                onComplete(savedVersions)
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Classes & Student Roster CRUD + Excel Import / Export
+    // -------------------------------------------------------------------------
+
+    fun saveClass(schoolClass: SchoolClass, onComplete: (SchoolClass) -> Unit = {}) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val isNew = schoolClass.id.isBlank()
+            val res = repository.saveClass(schoolClass)
+            _isBusy.value = false
+            res.onSuccess { newId ->
+                _selectedClassId.value = newId
+                val saved = repository.getAllClassesOnce().firstOrNull { it.id == newId }
+                    ?: schoolClass.copy(id = newId)
+                _statusMessage.value = if (isNew) {
+                    if (_isArabic.value) "تمت إضافة القسم" else "Class added"
+                } else {
+                    if (_isArabic.value) "تم تحديث القسم" else "Class updated"
+                }
+                onComplete(saved)
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "Unable to save class"
+            }
+        }
+    }
+
+    fun deleteClass(classId: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.deleteClass(classId)
+            _isBusy.value = false
+            res.onSuccess {
+                if (_selectedClassId.value == classId) {
+                    _selectedClassId.value = null
+                    _selectedRosterStudentId.value = null
+                }
+                _statusMessage.value = if (_isArabic.value) "تم حذف القسم وطلبته" else "Class and roster removed"
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "Failed to delete class"
+            }
+        }
+    }
+
+    fun saveStudent(student: RosterStudent, onComplete: () -> Unit = {}) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val isNew = student.id.isBlank()
+            val res = repository.saveStudent(student)
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = if (isNew) {
+                    if (_isArabic.value) "تمت إضافة الطالب" else "Student added to class"
+                } else {
+                    if (_isArabic.value) "تم تحديث بيانات الطالب" else "Student updated"
+                }
+                onComplete()
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "Unable to save student"
+            }
+        }
+    }
+
+    fun deleteStudent(student: RosterStudent) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.deleteStudent(student.id, student.classId)
+            _isBusy.value = false
+            res.onSuccess {
+                if (_selectedRosterStudentId.value == student.id) {
+                    _selectedRosterStudentId.value = null
+                }
+                _statusMessage.value = if (_isArabic.value) "تم حذف الطالب" else "Student removed"
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "Failed to delete student"
+            }
+        }
+    }
+
+    fun exportRosterTemplate(context: Context, asXlsx: Boolean = true, shareImmediately: Boolean = false) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val outcome = runCatching {
+                withContext(Dispatchers.IO) {
+                    TemplateExporter.exportRosterSpreadsheetTemplate(context, asXlsx = asXlsx)
+                }
+            }
+            _isBusy.value = false
+            outcome.onSuccess { out ->
+                _latestExport.value = out
+                val fmt = if (asXlsx) "Excel (.xlsx)" else "CSV"
+                _statusMessage.value = if (out.savedToPublicFolder) {
+                    "$fmt -> Downloads/OptiGrade/${out.fileName}"
+                } else {
+                    "$fmt: ${out.fileName}"
+                }
+                if (shareImmediately) TemplateExporter.shareFile(context, out)
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "Failed to export roster template"
+            }
+        }
+    }
+
+    fun parseRosterSpreadsheet(
+        context: Context,
+        uri: Uri,
+        fallbackClassName: String = if (_isArabic.value) "القسم 1" else "Class A",
+        onParsed: (ParsedRosterPreview) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = runCatching {
+                withContext(Dispatchers.IO) {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("Unable to open selected file")
+                    RosterSpreadsheetCodec.parseSpreadsheetBytes(
+                        bytes = bytes,
+                        fallbackClassName = fallbackClassName
+                    ).getOrThrow()
+                }
+            }
+            _isBusy.value = false
+            res.onSuccess { preview ->
+                onParsed(preview)
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "Could not parse roster Excel / CSV file"
+            }
+        }
+    }
+
+    fun importRosterPreview(
+        preview: ParsedRosterPreview,
+        fallbackClassName: String,
+        onComplete: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val normalizedEntries = if (!preview.hasExplicitClassColumn && fallbackClassName.isNotBlank()) {
+                val trimmed = fallbackClassName.trim()
+                preview.entries.map { entry ->
+                    if (entry.className.isBlank() || entry.className == preview.detectedClassNames.firstOrNull()) {
+                        entry.copy(className = trimmed)
+                    } else {
+                        entry
+                    }
+                }
+            } else {
+                preview.entries
+            }
+            val res = repository.importRosterEntries(
+                entries = normalizedEntries,
+                fallbackClassName = fallbackClassName.ifBlank { "Class A" }
+            )
+            _isBusy.value = false
+            res.onSuccess { summary ->
+                val allClasses = repository.getAllClassesOnce()
+                val targetName = normalizedEntries.firstOrNull()?.className
+                val matchedCls = allClasses.firstOrNull { it.name.equals(targetName, ignoreCase = true) }
+                    ?: allClasses.firstOrNull()
+                if (matchedCls != null) {
+                    _selectedClassId.value = matchedCls.id
+                }
+                _statusMessage.value = if (_isArabic.value) {
+                    formatArabicNumerals(
+                        "تم استيراد ${summary.studentsImported} طالب في ${summary.classesCreated + summary.classesMatched} قسم",
+                        _arabicNumeralStyle.value
+                    )
+                } else {
+                    "Imported ${summary.studentsImported} students across ${summary.classesCreated + summary.classesMatched} class(es)"
+                }
+                onComplete()
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "Failed to import student roster"
+            }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
         prefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
@@ -981,6 +1508,7 @@ class OptiGradeViewModel(
         const val KEY_DEFAULT_POINTS = "pref_default_points"
         const val KEY_SCHOOL_NAME = "pref_school_name"
         const val KEY_DEFAULT_SUBJECT = "pref_default_subject"
+        const val KEY_DEFAULT_CURRICULUM = "pref_default_curriculum"
         const val KEY_EXAM_TIME = "pref_exam_time"
         const val KEY_EXAM_TIME_PRESETS = "pref_exam_time_presets"
         const val KEY_THEME_MODE = "pref_theme_mode"

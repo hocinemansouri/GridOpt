@@ -172,11 +172,39 @@ enum class ScoringMode(val label: String, val description: String) {
     }
 }
 
+data class OmrFieldConfig(
+    val showTitle: Boolean = true,
+    val showSchoolName: Boolean = true,
+    val showCode: Boolean = true,
+    val showSubject: Boolean = true,
+    val showExamTime: Boolean = true,
+    val showQuestionSummary: Boolean = true,
+    val showStudentName: Boolean = true,
+    val showStudentId: Boolean = true,
+    val showScoreBox: Boolean = false,
+    val showColumnHeaders: Boolean = true,
+    val showQuestionNumbers: Boolean = true,
+    val showBubbleLetters: Boolean = true,
+    val customTitleLabel: String = "",
+    val customNameLabel: String = "",
+    val customIdLabel: String = "",
+    val customScoreLabel: String = ""
+) {
+    fun hasAnyTitleBand(): Boolean = showTitle || showSchoolName || showCode
+    fun hasAnySubjectBand(): Boolean = showSubject || showExamTime || showQuestionSummary
+    fun studentLineCount(): Int {
+        val topLine = showStudentName || showScoreBox
+        val secondLine = showStudentId
+        return (if (topLine) 1 else 0) + (if (secondLine) 1 else 0)
+    }
+}
+
 data class QuizTemplate(
     val id: String = "",
     val title: String = "",
     val schoolName: String = "",
     val subject: String = "",
+    val curriculum: String = "",
     val examTime: String = "",
     val questionCount: Long = 20L,
     val choicesPerQuestion: Long = 4L,
@@ -198,6 +226,7 @@ data class QuizTemplate(
     val omrShowSubject: Boolean = true,
     val omrShowStudentInfo: Boolean = true,
     val omrShowCode: Boolean = true,
+    val omrFieldConfig: OmrFieldConfig? = null,
     val studentCount: Long = 0L,
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis()
@@ -205,6 +234,26 @@ data class QuizTemplate(
     fun scoringModeEnum(): ScoringMode = ScoringMode.fromRaw(scoringMode)
 
     fun omrPlacementEnum(): OmrBoxPlacement = OmrBoxPlacement.fromRaw(omrPlacement)
+
+    fun effectiveOmrFieldConfig(): OmrFieldConfig =
+        omrFieldConfig ?: OmrFieldConfig(
+            showTitle = omrShowTitle,
+            showSchoolName = omrShowTitle,
+            showCode = omrShowCode,
+            showSubject = omrShowSubject,
+            showExamTime = omrShowSubject,
+            showQuestionSummary = omrShowSubject,
+            showStudentName = omrShowStudentInfo,
+            showStudentId = omrShowStudentInfo
+        )
+
+    fun withOmrFieldConfig(cfg: OmrFieldConfig): QuizTemplate = copy(
+        omrShowTitle = cfg.showTitle || cfg.showSchoolName,
+        omrShowSubject = cfg.showSubject || cfg.showExamTime || cfg.showQuestionSummary,
+        omrShowStudentInfo = cfg.showStudentName || cfg.showStudentId || cfg.showScoreBox,
+        omrShowCode = cfg.showCode,
+        omrFieldConfig = cfg
+    )
 
     fun optionLetters(): List<String> {
         val count = choicesPerQuestion.toInt().coerceIn(3, 5)
@@ -492,10 +541,34 @@ data class QuizTemplate(
     }
 }
 
+data class SchoolClass(
+    val id: String = "",
+    val name: String = "",
+    val subject: String = "",
+    val academicYear: String = "",
+    val studentCount: Long = 0L,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+data class RosterStudent(
+    val id: String = "",
+    val classId: String = "",
+    val className: String = "",
+    val fullName: String = "",
+    val studentCode: String = "",
+    val notes: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
 data class ScanResult(
     val id: String = "",
     val quizId: String = "",
     val quizTitle: String = "",
+    val classId: String = "",
+    val className: String = "",
+    val studentId: String = "",
     val studentName: String = "",
     val studentCode: String = "",
     val score: Double = 0.0,

@@ -9,8 +9,11 @@ import com.example.data.model.ExamLabelId
 import com.example.data.model.ExamLabelZone
 import com.example.data.model.ExamQuestionContent
 import com.example.data.model.OmrBoxPlacement
+import com.example.data.model.OmrFieldConfig
 import com.example.data.model.QuizTemplate
+import com.example.data.model.RosterStudent
 import com.example.data.model.ScanResult
+import com.example.data.model.SchoolClass
 import com.example.data.model.defaultExamLabelPlacements
 import org.json.JSONArray
 import org.json.JSONObject
@@ -51,6 +54,7 @@ data class QuizEntity(
     val title: String,
     val schoolName: String = "",
     val subject: String,
+    val curriculum: String = "",
     val examTime: String = "",
     val questionCount: Int,
     val choicesPerQuestion: Int,
@@ -72,6 +76,7 @@ data class QuizEntity(
     val omrShowSubject: Boolean = true,
     val omrShowStudentInfo: Boolean = true,
     val omrShowCode: Boolean = true,
+    val omrFieldsJson: String = "{}",
     val studentCount: Int,
     val createdAt: Long,
     val updatedAt: Long
@@ -81,6 +86,7 @@ data class QuizEntity(
         title = title,
         schoolName = schoolName,
         subject = subject,
+        curriculum = curriculum,
         examTime = examTime,
         questionCount = questionCount.toLong(),
         choicesPerQuestion = choicesPerQuestion.toLong(),
@@ -102,6 +108,13 @@ data class QuizEntity(
         omrShowSubject = omrShowSubject,
         omrShowStudentInfo = omrShowStudentInfo,
         omrShowCode = omrShowCode,
+        omrFieldConfig = JsonMapCodec.decodeOmrFieldConfig(
+            json = omrFieldsJson,
+            legacyShowTitle = omrShowTitle,
+            legacyShowSubject = omrShowSubject,
+            legacyShowStudentInfo = omrShowStudentInfo,
+            legacyShowCode = omrShowCode
+        ),
         studentCount = studentCount.toLong(),
         createdAtMillis = createdAt,
         updatedAtMillis = updatedAt
@@ -133,11 +146,13 @@ data class QuizEntity(
                 questionCount = qCount
             )
             val cleanedPlacements = QuizTemplate.sanitizeLabelPlacements(quiz.labelPlacements)
+            val omrCfg = quiz.effectiveOmrFieldConfig()
             return QuizEntity(
                 id = resolvedId,
                 title = quiz.title.trim().take(100),
                 schoolName = quiz.schoolName.trim().take(80),
                 subject = quiz.subject.trim().take(60),
+                curriculum = quiz.curriculum.trim().take(120),
                 examTime = quiz.examTime.trim().take(40),
                 questionCount = qCount,
                 choicesPerQuestion = quiz.choicesPerQuestion.toInt().coerceIn(3, 5),
@@ -155,10 +170,11 @@ data class QuizEntity(
                 labelPlacementsJson = JsonMapCodec.encodeLabelPlacements(cleanedPlacements),
                 omrWidthCm = quiz.omrWidthCm.coerceIn(8.0f, 9.5f),
                 omrPlacement = quiz.omrPlacementEnum().name,
-                omrShowTitle = quiz.omrShowTitle,
-                omrShowSubject = quiz.omrShowSubject,
-                omrShowStudentInfo = quiz.omrShowStudentInfo,
-                omrShowCode = quiz.omrShowCode,
+                omrShowTitle = omrCfg.showTitle || omrCfg.showSchoolName,
+                omrShowSubject = omrCfg.showSubject || omrCfg.showExamTime || omrCfg.showQuestionSummary,
+                omrShowStudentInfo = omrCfg.showStudentName || omrCfg.showStudentId || omrCfg.showScoreBox,
+                omrShowCode = omrCfg.showCode,
+                omrFieldsJson = JsonMapCodec.encodeOmrFieldConfig(omrCfg),
                 studentCount = quiz.studentCount.toInt().coerceAtLeast(0),
                 createdAt = if (quiz.id.isBlank()) now else quiz.createdAtMillis,
                 updatedAt = now
@@ -183,6 +199,9 @@ data class ScanResultEntity(
     @PrimaryKey val id: String,
     val quizId: String,
     val quizTitle: String,
+    val classId: String = "",
+    val className: String = "",
+    val studentId: String = "",
     val studentName: String,
     val studentCode: String,
     val score: Double,
@@ -205,6 +224,9 @@ data class ScanResultEntity(
         id = id,
         quizId = quizId,
         quizTitle = quizTitle,
+        classId = classId,
+        className = className,
+        studentId = studentId,
         studentName = studentName,
         studentCode = studentCode,
         score = score,
@@ -230,6 +252,9 @@ data class ScanResultEntity(
                 id = resolvedId,
                 quizId = result.quizId,
                 quizTitle = result.quizTitle.trim().take(100).ifBlank { "Untitled Quiz" },
+                classId = result.classId.trim(),
+                className = result.className.trim().take(80),
+                studentId = result.studentId.trim(),
                 studentName = result.studentName.trim().take(80).ifBlank { "Student" },
                 studentCode = result.studentCode.trim().take(24),
                 score = result.score.coerceIn(-500.0, 6000.0),
@@ -246,6 +271,88 @@ data class ScanResultEntity(
                 sheetImagePath = result.sheetImagePath,
                 scannedAt = if (result.id.isBlank()) now else result.scannedAtMillis,
                 createdAt = if (result.id.isBlank()) now else result.createdAtMillis,
+                updatedAt = now
+            )
+    }
+}
+
+@Entity(tableName = "school_classes")
+data class SchoolClassEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val subject: String = "",
+    val academicYear: String = "",
+    val studentCount: Int = 0,
+    val createdAt: Long,
+    val updatedAt: Long
+) {
+    fun toDomain(): SchoolClass = SchoolClass(
+        id = id,
+        name = name,
+        subject = subject,
+        academicYear = academicYear,
+        studentCount = studentCount.toLong(),
+        createdAtMillis = createdAt,
+        updatedAtMillis = updatedAt
+    )
+
+    companion object {
+        fun fromDomain(model: SchoolClass, resolvedId: String, now: Long): SchoolClassEntity =
+            SchoolClassEntity(
+                id = resolvedId,
+                name = model.name.trim().take(80),
+                subject = model.subject.trim().take(60),
+                academicYear = model.academicYear.trim().take(32),
+                studentCount = model.studentCount.toInt().coerceAtLeast(0),
+                createdAt = if (model.id.isBlank()) now else model.createdAtMillis,
+                updatedAt = now
+            )
+    }
+}
+
+@Entity(
+    tableName = "roster_students",
+    foreignKeys = [
+        ForeignKey(
+            entity = SchoolClassEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["classId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["classId"])]
+)
+data class RosterStudentEntity(
+    @PrimaryKey val id: String,
+    val classId: String,
+    val className: String,
+    val fullName: String,
+    val studentCode: String = "",
+    val notes: String = "",
+    val createdAt: Long,
+    val updatedAt: Long
+) {
+    fun toDomain(): RosterStudent = RosterStudent(
+        id = id,
+        classId = classId,
+        className = className,
+        fullName = fullName,
+        studentCode = studentCode,
+        notes = notes,
+        createdAtMillis = createdAt,
+        updatedAtMillis = updatedAt
+    )
+
+    companion object {
+        fun fromDomain(model: RosterStudent, resolvedId: String, now: Long): RosterStudentEntity =
+            RosterStudentEntity(
+                id = resolvedId,
+                classId = model.classId,
+                className = model.className.trim().take(80),
+                fullName = model.fullName.trim().take(80),
+                studentCode = model.studentCode.trim().take(24),
+                notes = model.notes.trim().take(120),
+                createdAt = if (model.id.isBlank()) now else model.createdAtMillis,
                 updatedAt = now
             )
     }
@@ -444,5 +551,66 @@ object JsonMapCodec {
             }
             result
         }.getOrDefault(emptyMap())
+    }
+
+    fun encodeOmrFieldConfig(cfg: OmrFieldConfig): String = JSONObject().apply {
+        put("showTitle", cfg.showTitle)
+        put("showSchoolName", cfg.showSchoolName)
+        put("showCode", cfg.showCode)
+        put("showSubject", cfg.showSubject)
+        put("showExamTime", cfg.showExamTime)
+        put("showQuestionSummary", cfg.showQuestionSummary)
+        put("showStudentName", cfg.showStudentName)
+        put("showStudentId", cfg.showStudentId)
+        put("showScoreBox", cfg.showScoreBox)
+        put("showColumnHeaders", cfg.showColumnHeaders)
+        put("showQuestionNumbers", cfg.showQuestionNumbers)
+        put("showBubbleLetters", cfg.showBubbleLetters)
+        put("customTitleLabel", cfg.customTitleLabel.trim().take(40))
+        put("customNameLabel", cfg.customNameLabel.trim().take(24))
+        put("customIdLabel", cfg.customIdLabel.trim().take(24))
+        put("customScoreLabel", cfg.customScoreLabel.trim().take(24))
+    }.toString()
+
+    fun decodeOmrFieldConfig(
+        json: String,
+        legacyShowTitle: Boolean = true,
+        legacyShowSubject: Boolean = true,
+        legacyShowStudentInfo: Boolean = true,
+        legacyShowCode: Boolean = true
+    ): OmrFieldConfig {
+        val fallback = OmrFieldConfig(
+            showTitle = legacyShowTitle,
+            showSchoolName = legacyShowTitle,
+            showCode = legacyShowCode,
+            showSubject = legacyShowSubject,
+            showExamTime = legacyShowSubject,
+            showQuestionSummary = legacyShowSubject,
+            showStudentName = legacyShowStudentInfo,
+            showStudentId = legacyShowStudentInfo
+        )
+        if (json.isBlank() || json.trim() == "{}") return fallback
+        return runCatching {
+            val obj = JSONObject(json)
+            if (obj.length() == 0) return fallback
+            OmrFieldConfig(
+                showTitle = obj.optBoolean("showTitle", fallback.showTitle),
+                showSchoolName = obj.optBoolean("showSchoolName", fallback.showSchoolName),
+                showCode = obj.optBoolean("showCode", fallback.showCode),
+                showSubject = obj.optBoolean("showSubject", fallback.showSubject),
+                showExamTime = obj.optBoolean("showExamTime", fallback.showExamTime),
+                showQuestionSummary = obj.optBoolean("showQuestionSummary", fallback.showQuestionSummary),
+                showStudentName = obj.optBoolean("showStudentName", fallback.showStudentName),
+                showStudentId = obj.optBoolean("showStudentId", fallback.showStudentId),
+                showScoreBox = obj.optBoolean("showScoreBox", false),
+                showColumnHeaders = obj.optBoolean("showColumnHeaders", true),
+                showQuestionNumbers = obj.optBoolean("showQuestionNumbers", true),
+                showBubbleLetters = obj.optBoolean("showBubbleLetters", true),
+                customTitleLabel = obj.optString("customTitleLabel", "").take(40),
+                customNameLabel = obj.optString("customNameLabel", "").take(24),
+                customIdLabel = obj.optString("customIdLabel", "").take(24),
+                customScoreLabel = obj.optString("customScoreLabel", "").take(24)
+            )
+        }.getOrDefault(fallback)
     }
 }

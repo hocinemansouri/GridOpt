@@ -90,6 +90,7 @@ import com.example.i18n.LocalAppStrings
 import com.example.server.HostServerState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.QuestionTypePill
+import com.example.ui.components.SyncDialogWindowLayoutDirection
 import com.example.ui.theme.EmeraldGrade
 import com.example.ui.theme.JetBrainsMonoFamily
 
@@ -932,6 +933,7 @@ private fun CustomTypeEditorDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        SyncDialogWindowLayoutDirection()
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.94f)

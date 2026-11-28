@@ -8,8 +8,14 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [QuizEntity::class, ScanResultEntity::class, CustomQuestionTypeEntity::class],
-    version = 7,
+    entities = [
+        QuizEntity::class,
+        ScanResultEntity::class,
+        CustomQuestionTypeEntity::class,
+        SchoolClassEntity::class,
+        RosterStudentEntity::class
+    ],
+    version = 9,
     exportSchema = false
 )
 abstract class OptiGradeDatabase : RoomDatabase() {
@@ -69,6 +75,30 @@ abstract class OptiGradeDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `school_classes` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `subject` TEXT NOT NULL DEFAULT '', `academicYear` TEXT NOT NULL DEFAULT '', `studentCount` INTEGER NOT NULL DEFAULT 0, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `roster_students` (`id` TEXT NOT NULL, `classId` TEXT NOT NULL, `className` TEXT NOT NULL, `fullName` TEXT NOT NULL, `studentCode` TEXT NOT NULL DEFAULT '', `notes` TEXT NOT NULL DEFAULT '', `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`classId`) REFERENCES `school_classes`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_roster_students_classId` ON `roster_students` (`classId`)"
+                )
+                db.execSQL("ALTER TABLE scan_results ADD COLUMN classId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE scan_results ADD COLUMN className TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE scan_results ADD COLUMN studentId TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE quizzes ADD COLUMN curriculum TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE quizzes ADD COLUMN omrFieldsJson TEXT NOT NULL DEFAULT '{}'")
+            }
+        }
+
         fun getInstance(context: Context): OptiGradeDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -82,7 +112,9 @@ abstract class OptiGradeDatabase : RoomDatabase() {
                         MIGRATION_3_4,
                         MIGRATION_4_5,
                         MIGRATION_5_6,
-                        MIGRATION_6_7
+                        MIGRATION_6_7,
+                        MIGRATION_7_8,
+                        MIGRATION_8_9
                     )
                     .build()
                     .also { INSTANCE = it }

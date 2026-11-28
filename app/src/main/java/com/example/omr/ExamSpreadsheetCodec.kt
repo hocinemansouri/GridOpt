@@ -41,30 +41,103 @@ object ExamSpreadsheetCodec {
         "Correct Answer"
     )
 
-    fun buildAiPromptTemplate(quiz: QuizTemplate, isArabic: Boolean = false): String {
+    fun buildAiPromptTemplate(
+        quiz: QuizTemplate,
+        isArabic: Boolean = false,
+        fallbackSubject: String = "",
+        fallbackCurriculum: String = "",
+        fallbackSchoolName: String = "",
+        fallbackExamTime: String = ""
+    ): String {
         val sampleCsv = String(renderTemplateCsvBytes(quiz), Charsets.UTF_8)
             .removePrefix("\uFEFF")
             .trimEnd()
-        val subjectHint = quiz.subject.ifBlank { quiz.title.ifBlank { "the exam subject" } }
+        val qCount = quiz.questionCount.toInt().coerceIn(1, 60)
+        val resolvedSubject = quiz.subject.trim().ifBlank { fallbackSubject.trim() }
+            .ifBlank { quiz.title.trim().ifBlank { if (isArabic) "المادة الدراسية المحددة" else "the target subject" } }
+        val resolvedCurriculum = quiz.curriculum.trim().ifBlank { fallbackCurriculum.trim() }
+        val resolvedSchool = quiz.schoolName.trim().ifBlank { fallbackSchoolName.trim() }
+        val resolvedTime = quiz.examTime.trim().ifBlank { fallbackExamTime.trim() }
+        val choiceLimit = quiz.choicesPerQuestion.toInt().coerceIn(3, 5)
+        val validLetterRange = listOf("A", "B", "C", "D", "E").take(choiceLimit).joinToString(", ")
+
+        val allowedTypesList = buildList {
+            add("SINGLE_CHOICE")
+            add("MULTI_CHOICE_3")
+            add("MULTI_CHOICE")
+            add("YES_NO")
+            add("TEXT_ANSWER")
+            quiz.customTypeDefs.values.forEach { custom ->
+                add("CUSTOM:${custom.id} (${custom.name}: ${custom.sanitizedOptions().joinToString("/")})")
+            }
+        }
+        val activeTypeBreakdown = (1..qCount)
+            .groupingBy { quiz.resolveQuestionFormat(it).rawKey }
+            .eachCount()
+            .entries
+            .joinToString(", ") { "${it.key} x${it.value}" }
+
         return if (isArabic) {
+            val curriculumLine = if (resolvedCurriculum.isNotBlank()) {
+                "- المنهج الدراسي المعتمد: $resolvedCurriculum (التزم حرفياً بمفردات هذا المنهج ومستواه التعليمي ومصطلحاته المعتمدة)"
+            } else {
+                "- المنهج الدراسي: اتبع المنهج التعليمي القياسي المناسب لمادة ($resolvedSubject)"
+            }
+            val metaLines = buildList {
+                add("- عنوان الاختبار: ${quiz.title.ifBlank { resolvedSubject }} (${quiz.templateCode})")
+                add("- المادة الدراسية: $resolvedSubject")
+                add(curriculumLine)
+                if (resolvedSchool.isNotBlank()) add("- المؤسسة / المدرسة: $resolvedSchool")
+                if (resolvedTime.isNotBlank()) add("- مدة الاختبار: $resolvedTime")
+                add("- عدد الأسئلة المطلوب بدقة: $qCount سؤال (من 1 إلى $qCount)")
+                add("- النقاط: ${quiz.pointsPerQuestion} نقطة/سؤال • نظام التصحيح: ${quiz.scoringModeEnum().label}")
+                add("- توزيع الأنواع في القالب: $activeTypeBreakdown")
+            }.joinToString("\n            |")
+
             """
-            |أنشئ أسئلة اختبار لمادة ($subjectHint) واملأ نفس جدول القالب التالي بدقة وأعده كملف Excel (.xlsx) أو CSV (.csv) بنفس أسماء الأعمدة تماماً:
-            |- Q#: رقم السؤال (1 إلى 60)
-            |- Type: أحد القيم التالية: SINGLE_CHOICE, MULTI_CHOICE_3, MULTI_CHOICE, YES_NO, TEXT_ANSWER
-            |- Question: نص السؤال كاملاً
-            |- Option A .. Option F: نصوص الخيارات (اترك E و F فارغين في الأسئلة ذات 3 أو 4 خيارات، واترك كل الخيارات فارغة لأسئلة YES_NO و TEXT_ANSWER)
+            |أنشئ أسئلة اختبار متكاملة واحترافية وفق المعطيات التالية بدقة، واملأ جدول القالب وأعده كملف Excel (.xlsx) أو CSV (.csv) بنفس أسماء الأعمدة العشرة تماماً:
+            |
+            |بيانات الاختبار والمنهج:
+            |$metaLines
+            |
+            |قواعد الأعمدة:
+            |- Q#: رقم السؤال بالتسلسل من 1 إلى $qCount
+            |- Type: القيم المسموحة: ${allowedTypesList.joinToString(" | ")}
+            |- Question: نص السؤال كاملاً وبصياغة علمية واضحة متوافقة مع المنهج
+            |- Option A .. Option F: نصوص الخيارات (خيارات SINGLE_CHOICE المتاحة حالياً: $validLetterRange؛ اترك E و F فارغين للأسئلة ذات 3 أو 4 خيارات، واترك كل الخيارات فارغة لأسئلة YES_NO و TEXT_ANSWER)
             |- Correct Answer: حرف الإجابة الصحيحة (مثال B) أو أحرف مفصولة بفاصلة للاختيار المتعدد (مثال A,C)، أو Y/N لأسئلة نعم/لا، أو الإجابة النصية المقبولة لأسئلة TEXT_ANSWER.
             |
             |القالب الحالي:
             |$sampleCsv
             """.trimMargin()
         } else {
+            val curriculumLine = if (resolvedCurriculum.isNotBlank()) {
+                "- Educational Curriculum: $resolvedCurriculum (strictly follow this syllabus, grade level, learning objectives, and official terminology)"
+            } else {
+                "- Educational Curriculum: Align questions with the standard academic curriculum for $resolvedSubject"
+            }
+            val metaLines = buildList {
+                add("- Exam Title: ${quiz.title.ifBlank { resolvedSubject }} (${quiz.templateCode})")
+                add("- Subject: $resolvedSubject")
+                add(curriculumLine)
+                if (resolvedSchool.isNotBlank()) add("- School / Institution: $resolvedSchool")
+                if (resolvedTime.isNotBlank()) add("- Exam Duration: $resolvedTime")
+                add("- Exact Question Count: $qCount questions (1 to $qCount)")
+                add("- Scoring: ${quiz.pointsPerQuestion} pts/question • Rule: ${quiz.scoringModeEnum().label}")
+                add("- Question Types in Template: $activeTypeBreakdown")
+            }.joinToString("\n            |")
+
             """
-            |Generate exam questions for "$subjectHint" and return a filled Excel (.xlsx) or CSV (.csv) file keeping these exact columns and rules:
-            |- Q#: question number (1 to 60)
-            |- Type: one of SINGLE_CHOICE, MULTI_CHOICE_3, MULTI_CHOICE, YES_NO, TEXT_ANSWER
-            |- Question: full question prompt text
-            |- Option A .. Option F: option texts (leave Option E and F blank for 3- or 4-option questions; leave options blank for YES_NO and TEXT_ANSWER)
+            |Generate complete, well-structured exam questions following the specification below, and return a filled Excel (.xlsx) or CSV (.csv) file preserving the exact 10 columns:
+            |
+            |Exam & Curriculum Specification:
+            |$metaLines
+            |
+            |Column Rules:
+            |- Q#: sequential question number (1 to $qCount)
+            |- Type: allowed values: ${allowedTypesList.joinToString(" | ")}
+            |- Question: full question prompt aligned with the subject & curriculum above
+            |- Option A .. Option F: option texts (SINGLE_CHOICE uses $validLetterRange; leave Option E and F blank for 3- or 4-option questions; leave all options blank for YES_NO and TEXT_ANSWER)
             |- Correct Answer: letter (e.g. B), comma-separated letters for multi-answer (e.g. A,C), Y or N for YES_NO, or accepted text for TEXT_ANSWER.
             |
             |Current template:
@@ -747,7 +820,7 @@ object ExamSpreadsheetCodec {
     // CSV Reader & Writer
     // -------------------------------------------------------------------------
 
-    private fun escapeCsvCell(value: String): String {
+    internal fun escapeCsvCell(value: String): String {
         val needsQuotes = value.any { it == ',' || it == '"' || it == '\n' || it == '\r' || it == ';' }
         return if (needsQuotes) {
             "\"${value.replace("\"", "\"\"")}\""
@@ -756,7 +829,7 @@ object ExamSpreadsheetCodec {
         }
     }
 
-    private fun readCsvRows(bytes: ByteArray): List<List<String>> {
+    internal fun readCsvRows(bytes: ByteArray): List<List<String>> {
         val text = decodeTextBytes(bytes).removePrefix("\uFEFF")
         val firstLine = text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
         val delimiter = detectDelimiter(firstLine)
@@ -847,7 +920,7 @@ object ExamSpreadsheetCodec {
     // Pure-Kotlin OOXML (.xlsx) Reader
     // -------------------------------------------------------------------------
 
-    private fun readXlsxRows(bytes: ByteArray): List<List<String>> {
+    internal fun readXlsxSheets(bytes: ByteArray): List<Pair<String, List<List<String>>>> {
         val entries = linkedMapOf<String, ByteArray>()
         ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
             var entry = zis.nextEntry
@@ -865,16 +938,36 @@ object ExamSpreadsheetCodec {
             ?.let { parseSharedStringsXml(String(it, Charsets.UTF_8)) }
             ?: emptyList()
 
-        val targetSheetPath = resolvePrimarySheetPath(entries)
-            ?: entries.keys.firstOrNull { it.startsWith("xl/worksheets/sheet") && it.endsWith(".xml") }
-            ?: error("No worksheet found in Excel (.xlsx) file")
-
-        val sheetXml = String(entries[targetSheetPath]!!, Charsets.UTF_8)
-        return parseWorksheetXml(sheetXml, sharedStrings)
+        val orderedSheets = resolveOrderedSheetPaths(entries)
+        if (orderedSheets.isNotEmpty()) {
+            return orderedSheets.mapNotNull { (name, path) ->
+                entries[path]?.let { sheetBytes ->
+                    name to parseWorksheetXml(String(sheetBytes, Charsets.UTF_8), sharedStrings)
+                }
+            }
+        }
+        val fallbackKeys = entries.keys
+            .filter { it.startsWith("xl/worksheets/sheet") && it.endsWith(".xml") }
+            .sorted()
+        require(fallbackKeys.isNotEmpty()) { "No worksheet found in Excel (.xlsx) file" }
+        return fallbackKeys.mapIndexed { idx, path ->
+            "Sheet${idx + 1}" to parseWorksheetXml(String(entries[path]!!, Charsets.UTF_8), sharedStrings)
+        }
     }
 
-    private fun resolvePrimarySheetPath(entries: Map<String, ByteArray>): String? {
-        val workbookBytes = entries["xl/workbook.xml"] ?: return null
+    private fun readXlsxRows(bytes: ByteArray): List<List<String>> {
+        val sheets = readXlsxSheets(bytes)
+        val preferred = sheets.firstOrNull { (name, _) ->
+            name.equals("ExamQuestions", ignoreCase = true) ||
+                name.contains("question", ignoreCase = true)
+        } ?: sheets.firstOrNull { (name, _) ->
+            !name.contains("instruction", ignoreCase = true)
+        } ?: sheets.firstOrNull()
+        return preferred?.second ?: error("No worksheet found in Excel (.xlsx) file")
+    }
+
+    private fun resolveOrderedSheetPaths(entries: Map<String, ByteArray>): List<Pair<String, String>> {
+        val workbookBytes = entries["xl/workbook.xml"] ?: return emptyList()
         val relsBytes = entries["xl/_rels/workbook.xml.rels"]
 
         val relMap = linkedMapOf<String, String>()
@@ -907,21 +1000,18 @@ object ExamSpreadsheetCodec {
                         .firstOrNull { parser.getAttributeName(it).endsWith("id") }
                         ?.let { parser.getAttributeValue(it) }
                 if (!rid.isNullOrBlank() && relMap.containsKey(rid)) {
-                    sheetEntries.add(name to relMap.getValue(rid))
+                    val path = relMap.getValue(rid)
+                    if (entries.containsKey(path)) {
+                        sheetEntries.add(name to path)
+                    }
                 }
             }
             ev = parser.next()
         }
-
-        val preferred = sheetEntries.firstOrNull { (name, _) ->
-            name.equals("ExamQuestions", ignoreCase = true) ||
-                name.contains("question", ignoreCase = true)
-        } ?: sheetEntries.firstOrNull { (name, _) ->
-            !name.contains("instruction", ignoreCase = true)
-        } ?: sheetEntries.firstOrNull()
-
-        return preferred?.second?.takeIf { entries.containsKey(it) }
+        return sheetEntries
     }
+
+
 
     private fun parseSharedStringsXml(xml: String): List<String> {
         val list = mutableListOf<String>()
@@ -1061,7 +1151,7 @@ object ExamSpreadsheetCodec {
     // Pure-Kotlin OOXML (.xlsx) Writer Helpers
     // -------------------------------------------------------------------------
 
-    private fun buildSharedStringsXml(strings: Collection<String>): String {
+    internal fun buildSharedStringsXml(strings: Collection<String>): String {
         val sb = StringBuilder()
         sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         sb.append("""<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${strings.size}" uniqueCount="${strings.size}">""")
@@ -1072,7 +1162,7 @@ object ExamSpreadsheetCodec {
         return sb.toString()
     }
 
-    private fun buildWorksheetXml(
+    internal fun buildWorksheetXml(
         rows: List<List<String>>,
         intern: (String) -> Int,
         colWidths: List<Double>,
@@ -1120,7 +1210,7 @@ object ExamSpreadsheetCodec {
         return sb.reverse().toString()
     }
 
-    private fun sanitizeXmlText(text: String): String =
+    internal fun sanitizeXmlText(text: String): String =
         buildString(text.length) {
             for (ch in text) {
                 val code = ch.code
@@ -1144,7 +1234,7 @@ object ExamSpreadsheetCodec {
             }
         }
 
-    private val CONTENT_TYPES_XML = """
+    internal val CONTENT_TYPES_XML = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
           <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -1157,7 +1247,7 @@ object ExamSpreadsheetCodec {
         </Types>
     """.trimIndent()
 
-    private val ROOT_RELS_XML = """
+    internal val ROOT_RELS_XML = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
           <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
@@ -1175,7 +1265,7 @@ object ExamSpreadsheetCodec {
         </workbook>
     """.trimIndent()
 
-    private val WORKBOOK_RELS_XML = """
+    internal val WORKBOOK_RELS_XML = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
           <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
@@ -1185,7 +1275,7 @@ object ExamSpreadsheetCodec {
         </Relationships>
     """.trimIndent()
 
-    private val STYLES_XML = """
+    internal val STYLES_XML = """
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
           <fonts count="2">

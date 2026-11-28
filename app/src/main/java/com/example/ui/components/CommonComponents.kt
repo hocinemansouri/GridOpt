@@ -41,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,18 +56,51 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import com.example.data.model.QuestionType
 import com.example.data.model.QuizTemplate
 import com.example.i18n.LocalAppStrings
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.EmeraldGrade
 import com.example.ui.theme.RoseError
+
+@Composable
+fun SyncDialogWindowLayoutDirection() {
+    val layoutDir = LocalLayoutDirection.current
+    val view = LocalView.current
+    SideEffect {
+        val targetAndroidDir = if (layoutDir == LayoutDirection.Rtl) {
+            android.util.LayoutDirection.RTL
+        } else {
+            android.util.LayoutDirection.LTR
+        }
+        if (view.layoutDirection != targetAndroidDir) {
+            view.layoutDirection = targetAndroidDir
+        }
+        var parent = view.parent
+        while (parent != null) {
+            if (parent is DialogWindowProvider) {
+                val decor = parent.window.decorView
+                if (decor.layoutDirection != targetAndroidDir) {
+                    decor.layoutDirection = targetAndroidDir
+                }
+                break
+            }
+            parent = (parent as? android.view.View)?.parent
+        }
+    }
+}
 
 @Composable
 fun MetricPillCard(
@@ -252,9 +286,10 @@ fun QuestionTypePill(
     modifier: Modifier = Modifier
 ) {
     val s = LocalAppStrings.current
-    val hasCustom = !customName.isNullOrBlank()
+    val customLabel = customName?.takeIf { it.isNotBlank() }
+    val hasCustom = customLabel != null
     val label = when {
-        hasCustom -> customName!!
+        customLabel != null -> customLabel
         type == QuestionType.SINGLE_CHOICE -> s.typeSingleChoice
         type == QuestionType.MULTI_CHOICE_3 -> s.typeMultiChoice3
         type == QuestionType.MULTI_CHOICE -> s.typeMultiChoice4
@@ -314,6 +349,7 @@ fun SheetPhotoViewerDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        SyncDialogWindowLayoutDirection()
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.96f)
@@ -370,19 +406,23 @@ fun SheetPhotoViewerDialog(
                     }
                 }
 
+                var boxSize by remember { mutableStateOf(IntSize.Zero) }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(520.dp)
                         .background(Color(0xFF0F172A))
                         .clip(RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp))
+                        .onSizeChanged { boxSize = it }
                         .pointerInput(Unit) {
                             detectTransformGestures { _, pan, zoom, _ ->
                                 val nextScale = (scale * zoom).coerceIn(1f, 4f)
                                 scale = nextScale
                                 if (nextScale > 1f) {
-                                    offsetX += pan.x
-                                    offsetY += pan.y
+                                    val maxOffsetX = (boxSize.width * (nextScale - 1f)) * 0.5f
+                                    val maxOffsetY = (boxSize.height * (nextScale - 1f)) * 0.5f
+                                    offsetX = (offsetX + pan.x).coerceIn(-maxOffsetX, maxOffsetX)
+                                    offsetY = (offsetY + pan.y).coerceIn(-maxOffsetY, maxOffsetY)
                                 } else {
                                     offsetX = 0f
                                     offsetY = 0f

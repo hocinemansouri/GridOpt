@@ -19,16 +19,30 @@ import com.example.data.model.ScoringMode
 import com.example.i18n.ArStrings
 import com.example.i18n.buildArabicStrings
 import com.example.i18n.formatArabicNumerals
+import android.graphics.Bitmap
+import android.graphics.Color
 import com.example.omr.ExamSpreadsheetCodec
+import com.example.omr.ExamVersionGenerator
 import com.example.omr.OmrGrader
 import com.example.omr.OmrScannerEngine
 import com.example.omr.OmrSheetGeometry
+import com.example.omr.OmrStabilityTracker
+import com.example.omr.Point2f
 import com.example.omr.QuestionGradeStatus
+import com.example.omr.RosterSpreadsheetCodec
 import com.example.omr.ScanStatus
+import com.example.omr.SheetCorners
 import com.example.omr.SheetSpec
 import com.example.omr.TemplateExporter
+import kotlin.random.Random
 import com.example.server.MobileHostServer
+import com.example.ui.OptiGradeViewModel
+import com.example.ui.UiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -1232,5 +1246,541 @@ class OmrEngineAndGraderTest {
             "Right column should flow continuously without a huge void (maxBlankRun=$maxBlankRun, limit=$maxAllowedBlankRows)",
             maxBlankRun <= maxAllowedBlankRows
         )
+    }
+
+    @Test
+    fun `black and noisy low contrast frames return no sheet found`() {
+        val quiz = QuizTemplate(
+            id = "quiz_black_check",
+            title = "Black Screen Rejection",
+            questionCount = 10L,
+            choicesPerQuestion = 4L,
+            columnsCount = 1L,
+            answerKey = (1..10).associate { it.toString() to listOf("A") }
+        )
+        val spec = SheetSpec.fromQuiz(quiz)
+
+        // 1. Pure black bitmap
+        val blackBmp = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.BLACK)
+        }
+        val blackOut = OmrScannerEngine.scanBitmap(blackBmp, spec)
+        assertEquals(ScanStatus.NO_SHEET_FOUND, blackOut.status)
+        assertEquals(null, blackOut.corners)
+
+        // 2. Dark dim noisy camera sensor frame (Y in 4..18)
+        val w = 640
+        val h = 480
+        val noisyDarkY = ByteArray(w * h) { idx ->
+            val v = 6 + ((idx * 37 + (idx / w) * 19) % 12)
+            v.toByte()
+        }
+        val noisyDarkOut = OmrScannerEngine.scanYPlane(noisyDarkY, w, h, w, 0, spec)
+        assertEquals(ScanStatus.NO_SHEET_FOUND, noisyDarkOut.status)
+        assertEquals(null, noisyDarkOut.corners)
+
+        // 3. Uniform mid-gray frame (no markers / no paper contrast)
+        val grayBmp = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(120, 120, 120))
+        }
+        val grayOut = OmrScannerEngine.scanBitmap(grayBmp, spec)
+        assertEquals(ScanStatus.NO_SHEET_FOUND, grayOut.status)
+        assertEquals(null, grayOut.corners)
+    }
+
+    @Test
+    fun `extract aligned four corner zone bitmap crops tilted sheet and grades accurately`() {
+        val answerKey = (1..10).associate { q ->
+            q.toString() to when (q % 4) {
+                0 -> listOf("D")
+                1 -> listOf("A")
+                2 -> listOf("B", "C")
+                else -> listOf("C")
+            }
+        }
+        val quiz = QuizTemplate(
+            id = "quiz_zone_crop",
+            title = "Zone Crop Test",
+            questionCount = 10L,
+            choicesPerQuestion = 4L,
+            columnsCount = 1L,
+            scoringMode = ScoringMode.PARTIAL_CREDIT.name,
+            pointsPerQuestion = 1.0,
+            questionTypes = (1..10).associate { q ->
+                q.toString() to if (q % 4 == 2) QuestionType.MULTI_CHOICE.name else QuestionType.SINGLE_CHOICE.name
+            },
+            answerKey = answerKey
+        )
+        val studentMarks = (1..10).associateWith { q ->
+            when (q) {
+                3 -> listOf("A")
+                7 -> emptyList()
+                else -> answerKey[q.toString()].orEmpty()
+            }
+        }
+        val tiltedSheet = TemplateExporter.renderSimulatedFilledSheetBitmap(
+            quiz = quiz,
+            studentAnswers = studentMarks,
+            tiltDegrees = 5.0f,
+            addLightingGradient = true
+        )
+        val spec = SheetSpec.fromQuiz(quiz)
+        val initialOut = OmrScannerEngine.scanBitmap(tiltedSheet, spec)
+        assertEquals(ScanStatus.LOCKED_AND_GRADED, initialOut.status)
+        assertNotNull(initialOut.corners)
+
+        val zoneBmp = OmrScannerEngine.extractAlignedSheetBitmap(tiltedSheet, initialOut, spec)
+        assertNotNull("Aligned 4-corner OMR zone bitmap should be extracted", zoneBmp)
+
+        val zoneOut = OmrScannerEngine.scanBitmap(zoneBmp!!, spec)
+        assertEquals(ScanStatus.LOCKED_AND_GRADED, zoneOut.status)
+        assertTrue("Re-scanned aligned zone confidence was ${zoneOut.confidence}", zoneOut.confidence >= 0.70f)
+        for (q in 1..10) {
+            assertEquals(
+                "Zone Q$q mismatch",
+                studentMarks[q].orEmpty().sorted(),
+                zoneOut.detectedAnswers[q].orEmpty().sorted()
+            )
+        }
+    }
+
+    @Test
+    fun `stability tracker requires three steady corner-locked frames and resets on shift or miss`() {
+        val tracker = OmrStabilityTracker(requiredFrames = 3)
+        val baseCorners = SheetCorners(
+            topLeft = Point2f(100f, 100f),
+            topRight = Point2f(700f, 100f),
+            bottomLeft = Point2f(100f, 900f),
+            bottomRight = Point2f(700f, 900f)
+        )
+        val lockedFrame = com.example.omr.OmrScanOutput(
+            status = ScanStatus.LOCKED_AND_GRADED,
+            imageWidth = 800,
+            imageHeight = 1000,
+            corners = baseCorners,
+            candidateMarkers = emptyList(),
+            bubbleEvaluations = emptyList(),
+            detectedAnswers = mapOf(1 to listOf("A")),
+            ambiguousQuestions = emptySet(),
+            confidence = 0.85f
+        )
+
+        val u1 = tracker.update(lockedFrame)
+        assertTrue(u1.hasFourCorners && !u1.readyToCapture && u1.stableFrames == 1)
+
+        // Minor jitter within 2.5% of minDim (<= 20 px) keeps incrementing
+        val slightlyShifted = lockedFrame.copy(
+            corners = baseCorners.copy(topLeft = Point2f(105f, 104f))
+        )
+        val u2 = tracker.update(slightlyShifted)
+        assertTrue(!u2.readyToCapture && u2.stableFrames == 2)
+
+        // Large corner jump resets streak back to 1
+        val jumpedFrame = lockedFrame.copy(
+            corners = baseCorners.copy(topLeft = Point2f(200f, 200f))
+        )
+        val uReset = tracker.update(jumpedFrame)
+        assertTrue(!uReset.readyToCapture && uReset.stableFrames == 1)
+
+        // Lost corners resets to 0
+        val noSheet = lockedFrame.copy(status = ScanStatus.NO_SHEET_FOUND, corners = null)
+        val uMiss = tracker.update(noSheet)
+        assertTrue(!uMiss.hasFourCorners && !uMiss.readyToCapture && uMiss.stableFrames == 0)
+
+        // Three steady frames trigger capture
+        assertTrue(!tracker.update(lockedFrame).readyToCapture)
+        assertTrue(!tracker.update(slightlyShifted).readyToCapture)
+        val uReady = tracker.update(slightlyShifted)
+        assertTrue(uReady.readyToCapture && uReady.stableFrames == 3)
+    }
+
+    @Test
+    fun `roster spreadsheet codec parses xlsx template and multilingual csv and persists classes and students`() = runBlocking {
+        // 1. Export .xlsx roster template & round-trip parse it
+        val xlsxBytes = RosterSpreadsheetCodec.renderTemplateXlsxBytes()
+        assertTrue(xlsxBytes.size > 400 && xlsxBytes[0] == 'P'.code.toByte() && xlsxBytes[1] == 'K'.code.toByte())
+        val parsedXlsx = RosterSpreadsheetCodec.parseSpreadsheetBytes(xlsxBytes).getOrThrow()
+        assertEquals(4, parsedXlsx.entries.size)
+        assertEquals(listOf("Grade 10-A", "Grade 10-B"), parsedXlsx.detectedClassNames)
+        assertEquals("Amina Benali", parsedXlsx.entries.first().fullName)
+
+        // 2. Multilingual Arabic/French CSV with split first/last name and no Class column
+        val csvBytes = """
+            الرقم,اللقب,الاسم,ملاحظات
+            201,بن علي,سارة,ممتازة
+            202,منصوري,كريم,
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val parsedCsv = RosterSpreadsheetCodec.parseSpreadsheetBytes(csvBytes, fallbackClassName = "1AS-1").getOrThrow()
+        assertEquals(2, parsedCsv.entries.size)
+        assertEquals("1AS-1", parsedCsv.entries.first().className)
+        assertEquals("سارة بن علي", parsedCsv.entries.first().fullName)
+        assertEquals("201", parsedCsv.entries.first().studentCode)
+
+        // 3. Import into Room repository, check deduplication, and link ScanResult to class & student
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = LocalOptiGradeRepository(db.optiGradeDao())
+        try {
+            val summary1 = repo.importRosterEntries(parsedXlsx.entries).getOrThrow()
+            assertEquals(2, summary1.classesCreated)
+            assertEquals(4, summary1.studentsImported)
+
+            // Re-importing same students updates rather than duplicates
+            val summary2 = repo.importRosterEntries(parsedXlsx.entries).getOrThrow()
+            assertEquals(0, summary2.classesCreated)
+            assertEquals(2, summary2.classesMatched)
+            assertEquals(4, summary2.studentsImported)
+
+            val classes = repo.getAllClassesOnce()
+            assertEquals(2, classes.size)
+            val classA = classes.first { it.name == "Grade 10-A" }
+            assertEquals(2L, classA.studentCount)
+
+            val studentsA = repo.getStudentsForClassOnce(classA.id)
+            assertEquals(2, studentsA.size)
+            val amina = studentsA.first { it.studentCode == "1001" }
+
+            val quiz = QuizTemplate(
+                title = "Roster Linked Quiz",
+                questionCount = 2L,
+                choicesPerQuestion = 4L,
+                answerKey = mapOf("1" to listOf("A"), "2" to listOf("B"))
+            )
+            val quizId = repo.saveQuiz(quiz).getOrThrow()
+            val savedQuiz = repo.getQuizById(quizId)!!
+            val scanResult = OmrGrader.toScanResult(
+                quiz = savedQuiz,
+                studentName = amina.fullName,
+                studentCode = amina.studentCode,
+                answers = mapOf(1 to listOf("A"), 2 to listOf("B")),
+                confidence = 0.95,
+                classId = classA.id,
+                className = classA.name,
+                studentId = amina.id
+            )
+            repo.saveScanResult(scanResult).getOrThrow()
+            val results = repo.getResultsForQuizOnce(quizId)
+            assertEquals(1, results.size)
+            assertEquals(classA.id, results.first().classId)
+            assertEquals("Grade 10-A", results.first().className)
+            assertEquals(amina.id, results.first().studentId)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `exam version generator creates N shuffled versions with remapped keys and combined pdf`() {
+        val customType = CustomQuestionType(
+            id = "five_opt",
+            name = "5-Opt",
+            optionLabels = listOf("A", "B", "C", "D", "E"),
+            allowMultiple = false
+        )
+        val baseQuiz = QuizTemplate(
+            id = "base_shuffle",
+            title = "Physics Midterm",
+            subject = "Physics",
+            templateCode = "PHY-100",
+            questionCount = 6L,
+            choicesPerQuestion = 4L,
+            columnsCount = 1L,
+            questionTypes = mapOf(
+                "1" to QuestionType.SINGLE_CHOICE.name,
+                "2" to "$CUSTOM_QUESTION_TYPE_PREFIX${customType.id}",
+                "3" to QuestionType.MULTI_CHOICE.name,
+                "4" to QuestionType.YES_NO.name,
+                "5" to QuestionType.TEXT_ANSWER.name,
+                "6" to QuestionType.SINGLE_CHOICE.name
+            ),
+            customTypeDefs = mapOf(customType.id to customType),
+            answerKey = mapOf(
+                "1" to listOf("B"),
+                "2" to listOf("E"),
+                "3" to listOf("A", "C"),
+                "4" to listOf("Y"),
+                "5" to emptyList(),
+                "6" to listOf("D")
+            ),
+            textAnswerKeys = mapOf("5" to "9.8 m/s2"),
+            questionContents = mapOf(
+                "1" to ExamQuestionContent(
+                    prompt = "Unit of force?",
+                    optionTexts = mapOf("A" to "Joule", "B" to "Newton", "C" to "Watt", "D" to "Volt")
+                ),
+                "2" to ExamQuestionContent(
+                    prompt = "Speed of light letter?",
+                    optionTexts = mapOf("A" to "g", "B" to "h", "C" to "k", "D" to "G", "E" to "c")
+                ),
+                "3" to ExamQuestionContent(
+                    prompt = "Select scalar quantities",
+                    optionTexts = mapOf("A" to "Mass", "B" to "Velocity", "C" to "Speed", "D" to "Force")
+                ),
+                "4" to ExamQuestionContent(prompt = "Is gravity conservative?"),
+                "5" to ExamQuestionContent(prompt = "Standard Earth g?"),
+                "6" to ExamQuestionContent(
+                    prompt = "SI unit of charge?",
+                    optionTexts = mapOf("A" to "Ohm", "B" to "Tesla", "C" to "Farad", "D" to "Coulomb")
+                )
+            )
+        )
+
+        val versions = ExamVersionGenerator.generateVersions(
+            baseQuiz = baseQuiz,
+            versionCount = 8,
+            keepVersionAOriginal = true,
+            shuffleOptions = true,
+            isArabic = false,
+            random = Random(42)
+        )
+        assertEquals(8, versions.size)
+        assertEquals("PHY-100-A", versions[0].templateCode)
+        assertEquals("PHY-100-H", versions[7].templateCode)
+        assertTrue(versions[0].title.endsWith("(Version A)"))
+        assertTrue(versions[7].title.endsWith("(Version H)"))
+
+        // Every version must keep prompt -> correct option text invariant after shuffling
+        val expectedPromptToAnswerText = mapOf(
+            "Unit of force?" to setOf("Newton"),
+            "Speed of light letter?" to setOf("c"),
+            "Select scalar quantities" to setOf("Mass", "Speed"),
+            "SI unit of charge?" to setOf("Coulomb")
+        )
+        versions.forEach { ver ->
+            val foundPrompts = mutableSetOf<String>()
+            for (q in 1..6) {
+                val content = ver.questionContents[q.toString()]
+                val prompt = content?.prompt.orEmpty()
+                foundPrompts.add(prompt)
+                expectedPromptToAnswerText[prompt]?.let { expectedTexts ->
+                    val keyLetters = ver.answerKey[q.toString()].orEmpty()
+                    val keyTexts = keyLetters.mapNotNull { content?.optionTexts?.get(it) }.toSet()
+                    assertEquals("Mismatch in ${ver.templateCode} for '$prompt'", expectedTexts, keyTexts)
+                }
+                if (prompt == "Is gravity conservative?") {
+                    assertEquals(listOf("Y"), ver.answerKey[q.toString()])
+                }
+                if (prompt == "Standard Earth g?") {
+                    assertEquals("9.8 m/s2", ver.textAnswerKeys[q.toString()])
+                }
+            }
+            assertEquals(6, foundPrompts.size)
+        }
+
+        val pdfBytes = TemplateExporter.renderMultiVersionExamPdfBytes(
+            quizzes = versions.take(3),
+            fallbackSchoolName = "OptiGrade Academy",
+            fallbackSubject = "Physics",
+            fallbackExamTime = "1 hour",
+            includeOmrSheetPage = true,
+            includeAnswerKeyPage = true
+        )
+        assertTrue("Multi-version PDF should start with %PDF", pdfBytes.decodeToString().startsWith("%PDF"))
+    }
+
+    @Test
+    fun `updating quiz or class via upsert preserves scanned papers and roster students without cascade wipe`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = LocalOptiGradeRepository(db.optiGradeDao())
+        val server = MobileHostServer(repo, context)
+
+        try {
+            val quizId = repo.saveQuiz(
+                QuizTemplate(
+                    title = "Biology Exam",
+                    subject = "BIO-101",
+                    questionCount = 3L,
+                    choicesPerQuestion = 4L,
+                    answerKey = mapOf("1" to listOf("A"), "2" to listOf("B"), "3" to listOf("C"))
+                )
+            ).getOrThrow()
+            val savedQuiz = repo.getQuizById(quizId)!!
+
+            val r1 = OmrGrader.toScanResult(
+                quiz = savedQuiz,
+                studentName = "Lina Haddad",
+                studentCode = "S-101",
+                answers = mapOf(1 to listOf("A"), 2 to listOf("B"), 3 to listOf("C")),
+                confidence = 0.94
+            )
+            val r2 = OmrGrader.toScanResult(
+                quiz = savedQuiz,
+                studentName = "Omar Ziani",
+                studentCode = "S-102",
+                answers = mapOf(1 to listOf("B"), 2 to listOf("B"), 3 to listOf("C")),
+                confidence = 0.91
+            )
+            repo.saveScanResult(r1).getOrThrow()
+            repo.saveScanResult(r2).getOrThrow()
+            assertEquals(2, repo.getResultsForQuizOnce(quizId).size)
+            assertEquals(2L, repo.getQuizById(quizId)!!.studentCount)
+
+            // 1. Editing the quiz via updateQuiz must NOT cascade-delete scan_results
+            repo.updateQuiz(savedQuiz.copy(title = "Biology Exam Edited")).getOrThrow()
+            assertEquals(2, repo.getResultsForQuizOnce(quizId).size)
+            assertEquals(2L, repo.getQuizById(quizId)!!.studentCount)
+
+            // 2. Re-saving with existing quiz ID (e.g., Version A shuffle or LAN spreadsheet import) must NOT cascade-delete scan_results
+            repo.saveQuiz(
+                repo.getQuizById(quizId)!!.copy(
+                    title = "Biology Exam (Version A)",
+                    studentCount = 0L // even if caller passes stale 0L, repository preserves existing count
+                )
+            ).getOrThrow()
+            assertEquals(2, repo.getResultsForQuizOnce(quizId).size)
+            assertEquals(2L, repo.getQuizById(quizId)!!.studentCount)
+
+            // Verify MobileHostServer still serves all 2 scanned papers
+            val port = server.start(port = 0, pinEnabled = false).getOrThrow()
+            val conn = (URL("http://127.0.0.1:$port/api/results?quizId=$quizId").openConnection() as HttpURLConnection)
+            assertEquals(200, conn.responseCode)
+            val jsonArr = JSONArray(conn.inputStream.bufferedReader().readText())
+            assertEquals(2, jsonArr.length())
+            conn.disconnect()
+
+            // 3. Updating an existing SchoolClass must NOT cascade-delete its students
+            val classId = repo.saveClass(
+                com.example.data.model.SchoolClass(name = "2AS-Sci", subject = "Science")
+            ).getOrThrow()
+            repo.saveStudent(
+                com.example.data.model.RosterStudent(
+                    classId = classId,
+                    className = "2AS-Sci",
+                    fullName = "Lina Haddad",
+                    studentCode = "S-101"
+                )
+            ).getOrThrow()
+            assertEquals(1, repo.getStudentsForClassOnce(classId).size)
+
+            repo.saveClass(
+                com.example.data.model.SchoolClass(
+                    id = classId,
+                    name = "2AS-Sci Updated",
+                    subject = "Updated Science",
+                    studentCount = 1L
+                )
+            ).getOrThrow()
+            assertEquals(1, repo.getStudentsForClassOnce(classId).size)
+        } finally {
+            server.stop()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `loadSheetBitmap and decodeSampledBitmapFromUri downsample oversized images`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tempFile = java.io.File(context.cacheDir, "oversized_sheet_test.jpg")
+        try {
+            val big = Bitmap.createBitmap(3200, 2400, Bitmap.Config.ARGB_8888)
+            big.eraseColor(Color.WHITE)
+            java.io.FileOutputStream(tempFile).use { out ->
+                big.compress(Bitmap.CompressFormat.JPEG, 70, out)
+            }
+            big.recycle()
+
+            val loaded = TemplateExporter.loadSheetBitmap(tempFile.absolutePath, maxDimensionPx = 1600)
+            assertNotNull(loaded)
+            assertTrue(maxOf(loaded!!.width, loaded.height) <= 1600)
+
+            val uriLoaded = TemplateExporter.decodeSampledBitmapFromUri(
+                context = context,
+                uri = android.net.Uri.fromFile(tempFile),
+                maxDimensionPx = 1800
+            )
+            assertNotNull(uriLoaded)
+            assertTrue(maxOf(uriLoaded!!.width, uriLoaded.height) <= 1800)
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun `repository reactive flows and viewModel async review updates stay responsive`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = LocalOptiGradeRepository(db.optiGradeDao())
+        val server = MobileHostServer(repo, context)
+        val vm = OptiGradeViewModel(context, repo, server)
+
+        // Collect ViewModel flows so SharingStarted.WhileSubscribed stays active during test
+        val collectors = listOf(
+            launch(Dispatchers.Main) { vm.quizzesState.collect {} },
+            launch(Dispatchers.Main) { vm.resultsState.collect {} },
+            launch(Dispatchers.Main) { vm.selectedQuiz.collect {} },
+            launch(Dispatchers.Main) { vm.selectedAnalytics.collect {} }
+        )
+
+        try {
+            val quizId = repo.saveQuiz(
+                QuizTemplate(
+                    title = "Physics Midterm",
+                    questionCount = 5L,
+                    choicesPerQuestion = 4L,
+                    answerKey = (1..5).associate { it.toString() to listOf("A") }
+                )
+            ).getOrThrow()
+            val savedQuiz = repo.getQuizById(quizId)!!
+
+            val classId = repo.saveClass(
+                com.example.data.model.SchoolClass(name = "10-B", subject = "Physics")
+            ).getOrThrow()
+            repo.saveStudent(
+                com.example.data.model.RosterStudent(
+                    classId = classId,
+                    className = "10-B",
+                    fullName = "Karim Mansour",
+                    studentCode = "P-01"
+                )
+            ).getOrThrow()
+
+            repo.saveScanResult(
+                OmrGrader.toScanResult(
+                    quiz = savedQuiz,
+                    studentName = "Karim Mansour",
+                    studentCode = "P-01",
+                    answers = (1..5).associateWith { listOf("A") },
+                    confidence = 0.96
+                )
+            ).getOrThrow()
+
+            // Verify flowOn(Dispatchers.Default) reactive streams emit properly
+            assertEquals(1, repo.observeQuizzes().first { it.isNotEmpty() }.size)
+            assertEquals(1, repo.observeClasses().first { it.isNotEmpty() }.size)
+            assertEquals(1, repo.observeStudents().first { it.isNotEmpty() }.size)
+            assertEquals(1, repo.observeResults().first { it.isNotEmpty() }.size)
+
+            vm.selectQuiz(quizId)
+            val analytics = withTimeout(5000L) {
+                vm.selectedAnalytics.first { it != null && it.totalStudents == 1 }
+            }
+            assertEquals(100.0, analytics!!.meanPercentage, 0.01)
+
+            // Verify runSampleScanSimulation + togglePendingAnswer updates immediately and renders async
+            vm.runSampleScanSimulation(savedQuiz)
+            val review = withTimeout(5000L) {
+                vm.pendingReview.first { it != null }
+            }!!
+            val beforeAnnotated = review.annotatedBitmap
+            vm.togglePendingAnswer(1, "C")
+            val immediate = vm.pendingReview.value!!
+            assertTrue("C" in immediate.editableAnswers[1].orEmpty())
+
+            val reannotated = withTimeout(5000L) {
+                vm.pendingReview.first { it != null && it.annotatedBitmap !== beforeAnnotated }
+            }!!
+            assertNotNull(reannotated.annotatedBitmap)
+        } finally {
+            collectors.forEach { it.cancel() }
+            server.stop()
+            db.close()
+        }
     }
 }

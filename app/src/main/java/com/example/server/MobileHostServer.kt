@@ -10,6 +10,7 @@ import com.example.data.model.ExamLabelId
 import com.example.data.model.ExamLabelZone
 import com.example.data.model.ExamQuestionContent
 import com.example.data.model.OmrBoxPlacement
+import com.example.data.model.OmrFieldConfig
 import com.example.data.model.QuestionType
 import com.example.data.model.QuizAnalytics
 import com.example.data.model.QuizTemplate
@@ -18,6 +19,7 @@ import com.example.data.model.ScoringMode
 import com.example.data.model.defaultExamLabelPlacements
 import com.example.omr.ExamSpreadsheetCodec
 import com.example.omr.TemplateExporter
+import com.example.omr.WordDocxExporter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -91,6 +93,7 @@ class MobileHostServer(
     private data class HostAppSettings(
         val schoolName: String = "",
         val defaultSubject: String = "",
+        val defaultCurriculum: String = "",
         val examTime: String = "1 hour",
         val examTimePresets: List<String> = listOf("1 hour", "1.5 hours", "2 hours", "3 hours"),
         val isArabic: Boolean = false,
@@ -364,6 +367,7 @@ class MobileHostServer(
         return HostAppSettings(
             schoolName = prefs.getString("pref_school_name", "").orEmpty(),
             defaultSubject = prefs.getString("pref_default_subject", "").orEmpty(),
+            defaultCurriculum = prefs.getString("pref_default_curriculum", "").orEmpty(),
             examTime = resolvedTime,
             examTimePresets = presets,
             isArabic = isAr,
@@ -380,6 +384,7 @@ class MobileHostServer(
     private fun settingsToJsonObj(s: HostAppSettings): JSONObject = JSONObject().apply {
         put("schoolName", s.schoolName)
         put("defaultSubject", s.defaultSubject)
+        put("defaultCurriculum", s.defaultCurriculum)
         put("examTime", s.examTime)
         put("examTimePresets", JSONArray(s.examTimePresets))
         put("isArabic", s.isArabic)
@@ -402,6 +407,7 @@ class MobileHostServer(
             val updated = current.copy(
                 schoolName = obj.optString("schoolName", current.schoolName).trim().take(80),
                 defaultSubject = obj.optString("defaultSubject", current.defaultSubject).trim().take(80),
+                defaultCurriculum = obj.optString("defaultCurriculum", current.defaultCurriculum).trim().take(120),
                 examTime = obj.optString("examTime", current.examTime).trim().take(40),
                 examTimePresets = parsedPresets,
                 defaultScoringMode = ScoringMode.fromRaw(
@@ -415,6 +421,7 @@ class MobileHostServer(
             if (editor != null) {
                 editor.putString("pref_school_name", updated.schoolName)
                     .putString("pref_default_subject", updated.defaultSubject)
+                    .putString("pref_default_curriculum", updated.defaultCurriculum)
                     .putString("pref_exam_time", updated.examTime)
                     .putString("pref_default_scoring", updated.defaultScoringMode)
                     .putFloat("pref_default_points", updated.defaultPointsPerQuestion.toFloat())
@@ -513,6 +520,7 @@ class MobileHostServer(
                 .coerceIn(0.25, 100.0)
             val schoolName = obj.optString("schoolName", existingQuiz?.schoolName ?: defaults.schoolName).trim().take(80)
             val subject = obj.optString("subject", existingQuiz?.subject ?: defaults.defaultSubject).trim().take(80)
+            val curriculum = obj.optString("curriculum", existingQuiz?.curriculum ?: defaults.defaultCurriculum).trim().take(120)
             val examTime = obj.optString("examTime", existingQuiz?.examTime ?: defaults.examTime).trim().take(40)
             val code = obj.optString(
                 "templateCode",
@@ -630,11 +638,37 @@ class MobileHostServer(
                 existingQuiz?.labelPlacements ?: defaultExamLabelPlacements()
             }
 
+            val rawOmrFieldsObj = obj.optJSONObject("omrFieldConfig")
+            val baseOmrCfg = existingQuiz?.effectiveOmrFieldConfig() ?: OmrFieldConfig()
+            val omrFieldCfg = if (rawOmrFieldsObj != null) {
+                OmrFieldConfig(
+                    showTitle = rawOmrFieldsObj.optBoolean("showTitle", baseOmrCfg.showTitle),
+                    showSchoolName = rawOmrFieldsObj.optBoolean("showSchoolName", baseOmrCfg.showSchoolName),
+                    showCode = rawOmrFieldsObj.optBoolean("showCode", baseOmrCfg.showCode),
+                    showSubject = rawOmrFieldsObj.optBoolean("showSubject", baseOmrCfg.showSubject),
+                    showExamTime = rawOmrFieldsObj.optBoolean("showExamTime", baseOmrCfg.showExamTime),
+                    showQuestionSummary = rawOmrFieldsObj.optBoolean("showQuestionSummary", baseOmrCfg.showQuestionSummary),
+                    showStudentName = rawOmrFieldsObj.optBoolean("showStudentName", baseOmrCfg.showStudentName),
+                    showStudentId = rawOmrFieldsObj.optBoolean("showStudentId", baseOmrCfg.showStudentId),
+                    showScoreBox = rawOmrFieldsObj.optBoolean("showScoreBox", baseOmrCfg.showScoreBox),
+                    showColumnHeaders = rawOmrFieldsObj.optBoolean("showColumnHeaders", baseOmrCfg.showColumnHeaders),
+                    showQuestionNumbers = rawOmrFieldsObj.optBoolean("showQuestionNumbers", baseOmrCfg.showQuestionNumbers),
+                    showBubbleLetters = rawOmrFieldsObj.optBoolean("showBubbleLetters", baseOmrCfg.showBubbleLetters),
+                    customTitleLabel = rawOmrFieldsObj.optString("customTitleLabel", baseOmrCfg.customTitleLabel).take(40),
+                    customNameLabel = rawOmrFieldsObj.optString("customNameLabel", baseOmrCfg.customNameLabel).take(24),
+                    customIdLabel = rawOmrFieldsObj.optString("customIdLabel", baseOmrCfg.customIdLabel).take(24),
+                    customScoreLabel = rawOmrFieldsObj.optString("customScoreLabel", baseOmrCfg.customScoreLabel).take(24)
+                )
+            } else {
+                baseOmrCfg
+            }
+
             val template = QuizTemplate(
                 id = existingQuiz?.id.orEmpty(),
                 title = title,
                 schoolName = schoolName,
                 subject = subject,
+                curriculum = curriculum,
                 examTime = examTime,
                 questionCount = qCount.toLong(),
                 choicesPerQuestion = choices.toLong(),
@@ -652,7 +686,7 @@ class MobileHostServer(
                 labelPlacements = parsedPlacements,
                 omrWidthCm = omrWidthCm,
                 omrPlacement = omrPlacement
-            )
+            ).withOmrFieldConfig(omrFieldCfg)
             if (existingQuiz == null) {
                 repository.saveQuiz(template).fold(
                     onSuccess = { newId ->
@@ -697,8 +731,16 @@ class MobileHostServer(
                 jsonResponse(200, "OK", analyticsToJson(analytics))
             }
             "ai-prompt" -> {
+                val settings = readSettings()
                 val isAr = queryParams["lang"] == "ar"
-                val prompt = ExamSpreadsheetCodec.buildAiPromptTemplate(quiz, isArabic = isAr)
+                val prompt = ExamSpreadsheetCodec.buildAiPromptTemplate(
+                    quiz = quiz,
+                    isArabic = isAr,
+                    fallbackSubject = settings.defaultSubject,
+                    fallbackCurriculum = settings.defaultCurriculum,
+                    fallbackSchoolName = settings.schoolName,
+                    fallbackExamTime = settings.examTime
+                )
                 jsonResponse(200, "OK", JSONObject().put("prompt", prompt).toString())
             }
             "template.png" -> {
@@ -745,6 +787,30 @@ class MobileHostServer(
                     body = bytes,
                     extraHeaders = mapOf(
                         "Content-Disposition" to "attachment; filename=\"${slug}_${quiz.templateCode}_exam_a4.pdf\""
+                    )
+                )
+            }
+            "exam.docx" -> {
+                val settings = readSettings()
+                val includeOmr = queryParams["includeOmr"] != "0"
+                val includeKey = queryParams["includeKey"] == "1"
+                val bytes = WordDocxExporter.renderExamDocxBytes(
+                    quiz = quiz,
+                    fallbackSchoolName = settings.schoolName,
+                    fallbackSubject = settings.defaultSubject,
+                    fallbackCurriculum = settings.defaultCurriculum,
+                    fallbackExamTime = settings.examTime,
+                    includeOmrSheetImage = includeOmr,
+                    includeAnswerKeyPage = includeKey,
+                    arabicNumeralStyle = settings.arabicNumeralStyle
+                )
+                HttpResponse(
+                    statusCode = 200,
+                    statusText = "OK",
+                    contentType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    body = bytes,
+                    extraHeaders = mapOf(
+                        "Content-Disposition" to "attachment; filename=\"${slug}_${quiz.templateCode}_exam.docx\""
                     )
                 )
             }
@@ -1054,11 +1120,31 @@ class MobileHostServer(
         }
         val placementsObj = JSONObject()
         q.labelPlacements.forEach { (id, zone) -> placementsObj.put(id.name, zone.name) }
+        val omrCfg = q.effectiveOmrFieldConfig()
+        val omrCfgObj = JSONObject().apply {
+            put("showTitle", omrCfg.showTitle)
+            put("showSchoolName", omrCfg.showSchoolName)
+            put("showCode", omrCfg.showCode)
+            put("showSubject", omrCfg.showSubject)
+            put("showExamTime", omrCfg.showExamTime)
+            put("showQuestionSummary", omrCfg.showQuestionSummary)
+            put("showStudentName", omrCfg.showStudentName)
+            put("showStudentId", omrCfg.showStudentId)
+            put("showScoreBox", omrCfg.showScoreBox)
+            put("showColumnHeaders", omrCfg.showColumnHeaders)
+            put("showQuestionNumbers", omrCfg.showQuestionNumbers)
+            put("showBubbleLetters", omrCfg.showBubbleLetters)
+            put("customTitleLabel", omrCfg.customTitleLabel)
+            put("customNameLabel", omrCfg.customNameLabel)
+            put("customIdLabel", omrCfg.customIdLabel)
+            put("customScoreLabel", omrCfg.customScoreLabel)
+        }
         return JSONObject().apply {
             put("id", q.id)
             put("title", q.title)
             put("schoolName", q.schoolName)
             put("subject", q.subject)
+            put("curriculum", q.curriculum)
             put("examTime", q.examTime)
             put("questionCount", q.questionCount)
             put("choicesPerQuestion", q.choicesPerQuestion)
@@ -1067,6 +1153,7 @@ class MobileHostServer(
             put("examColumnCount", q.examColumnCount)
             put("omrWidthCm", q.omrWidthCm.toDouble())
             put("omrPlacement", q.omrPlacement)
+            put("omrFieldConfig", omrCfgObj)
             put("labelPlacements", placementsObj)
             put("scoringMode", q.scoringMode)
             put("scoringModeLabel", q.scoringModeEnum().label)
@@ -1102,6 +1189,8 @@ class MobileHostServer(
                     put("quizTitle", r.quizTitle)
                     put("studentName", r.studentName)
                     put("studentCode", r.studentCode)
+                    put("classId", r.classId)
+                    put("className", r.className)
                     put("score", r.score)
                     put("maxScore", r.maxScore)
                     put("percentage", r.percentage)

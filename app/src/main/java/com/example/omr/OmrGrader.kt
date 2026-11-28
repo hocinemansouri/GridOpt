@@ -213,7 +213,10 @@ object OmrGrader {
         confidence: Double,
         textAnswers: Map<Int, String> = emptyMap(),
         sheetImagePath: String = "",
-        existingId: String = ""
+        existingId: String = "",
+        classId: String = "",
+        className: String = "",
+        studentId: String = ""
     ): ScanResult {
         val eval = grade(quiz, answers, textAnswers)
         val qCount = quiz.questionCount.toInt()
@@ -231,6 +234,9 @@ object OmrGrader {
             id = existingId,
             quizId = quiz.id,
             quizTitle = quiz.title,
+            classId = classId.trim(),
+            className = className.trim(),
+            studentId = studentId.trim(),
             studentName = studentName.trim().ifBlank { "Student" },
             studentCode = studentCode.trim(),
             score = eval.score,

@@ -163,7 +163,7 @@ object TemplateExporter {
         }
 
         // 1. Draw 4 Prominent Concentric Fiducial Corner Markers centered at (0,0), (1,0), (0,1), (1,1)
-        val markerSize = min(fw * 0.076f, fh * 0.105f)
+        val markerSize = min(fw * 0.072f, fh * 0.100f)
         val corners = listOf(
             frame.left to frame.top,
             frame.right to frame.top,
@@ -195,9 +195,12 @@ object TemplateExporter {
         val headerBottom = toY(spec.headerBottomV)
         val headerPx = (headerBottom - headerTop).coerceAtLeast(14f)
 
-        val showTitleRow = spec.showTitle || spec.showCode
-        val showSubjectRow = spec.showSubject
-        val showStudentRows = includeStudentBox && spec.showStudentInfo
+        val showTitleRow = spec.showTitle || spec.showSchoolName || spec.showCode
+        val showSubjectRow = spec.showSubject || spec.showExamTime || spec.showQuestionSummary
+        val hasTopStudentLine = includeStudentBox && (spec.showStudentName || spec.showScoreBox)
+        val hasIdStudentLine = includeStudentBox && spec.showStudentId
+        val studentLines = (if (hasTopStudentLine) 1 else 0) + (if (hasIdStudentLine) 1 else 0)
+        val showStudentRows = studentLines > 0
 
         val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = RULE_GRAY
@@ -212,7 +215,11 @@ object TemplateExporter {
 
         val wTitle = if (showTitleRow) 0.54f else 0f
         val wSub = if (showSubjectRow) 0.44f else 0f
-        val wStu = if (showStudentRows) 0.88f else 0f
+        val wStu = when (studentLines) {
+            2 -> 0.88f
+            1 -> 0.48f
+            else -> 0f
+        }
         val wTotal = (wTitle + wSub + wStu).coerceAtLeast(0.01f)
         val usableHeaderPx = (headerPx * 0.92f).coerceAtLeast(8f)
         var cursorY = headerTop + headerPx * 0.04f
@@ -237,13 +244,17 @@ object TemplateExporter {
                 textAlign = Paint.Align.RIGHT
             }
             val rowBaseline = cursorY + bandH * 0.68f
-            if (spec.showTitle) {
-                val topTitle = if (spec.schoolName.isNotBlank()) {
-                    "${spec.schoolName.take(18)} • ${spec.title}".take(30)
-                } else {
-                    spec.title.take(26)
+            val leftTitleParts = buildList {
+                if (spec.showSchoolName && spec.schoolName.isNotBlank()) {
+                    add(spec.schoolName.take(18))
                 }
-                canvas.drawText(topTitle, headerLeft, rowBaseline, titlePaint)
+                if (spec.showTitle) {
+                    val effectiveTitle = spec.customTitleLabel.trim().ifBlank { spec.title }
+                    if (effectiveTitle.isNotBlank()) add(effectiveTitle.take(26))
+                }
+            }
+            if (leftTitleParts.isNotEmpty()) {
+                canvas.drawText(leftTitleParts.joinToString(" • ").take(32), headerLeft, rowBaseline, titlePaint)
             }
             if (spec.showCode) {
                 canvas.drawText(spec.templateCode, headerRight, rowBaseline, codePaint)
@@ -258,51 +269,98 @@ object TemplateExporter {
                 textSize = min(fw * 0.033f, bandH * 0.62f).coerceAtLeast(9.5f)
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             }
-            val metaLine = buildString {
-                if (spec.subject.isNotBlank()) append("${spec.subject.take(18)} • ")
-                if (omrExamTime.isNotBlank()) append("${omrExamTime.take(14)} • ")
-                append("${spec.questionCount}Q • ${spec.optionLetters.first()}-${spec.optionLetters.last()}")
+            val metaParts = buildList {
+                if (spec.showSubject && spec.subject.isNotBlank()) {
+                    add(spec.subject.take(18))
+                }
+                if (spec.showExamTime && omrExamTime.isNotBlank()) {
+                    add(omrExamTime.take(14))
+                }
+                if (spec.showQuestionSummary) {
+                    add("${spec.questionCount}Q • ${spec.optionLetters.first()}-${spec.optionLetters.last()}")
+                }
             }
-            canvas.drawText(metaLine, headerLeft, cursorY + bandH * 0.66f, subPaint)
+            if (metaParts.isNotEmpty()) {
+                canvas.drawText(metaParts.joinToString(" • "), headerLeft, cursorY + bandH * 0.66f, subPaint)
+            }
             cursorY += bandH
         }
 
         if (showStudentRows) {
             val bandH = usableHeaderPx * (wStu / wTotal)
+            val lineTextDivisor = if (studentLines == 1) 0.56f else 0.34f
             val stuLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = INK_DARK
-                textSize = min(fw * 0.033f, bandH * 0.34f).coerceAtLeast(9.5f)
+                textSize = min(fw * 0.033f, bandH * lineTextDivisor).coerceAtLeast(9.5f)
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             }
-            val nameLbl = if (hasArabicInSpec) "الاسم:" else "Name:"
-            val idLbl = if (hasArabicInSpec) "الرقم:" else "ID:"
-            val lblPad = maxOf(stuLabelPaint.measureText(nameLbl), stuLabelPaint.measureText(idLbl)) + fw * 0.025f
+            val defaultNameLbl = if (hasArabicInSpec) "الاسم:" else "Name:"
+            val defaultIdLbl = if (hasArabicInSpec) "الرقم:" else "ID:"
+            val defaultScoreLbl = if (hasArabicInSpec) "الدرجة:" else "Score:"
+            val nameLbl = spec.customNameLabel.trim().ifBlank { defaultNameLbl }.let {
+                if (it.endsWith(":") || it.endsWith("：")) it else "$it:"
+            }
+            val idLbl = spec.customIdLabel.trim().ifBlank { defaultIdLbl }.let {
+                if (it.endsWith(":") || it.endsWith("：")) it else "$it:"
+            }
+            val scoreLbl = spec.customScoreLabel.trim().ifBlank { defaultScoreLbl }.let {
+                if (it.endsWith(":") || it.endsWith("：")) it else "$it:"
+            }
+            val lblPad = maxOf(
+                if (spec.showStudentName) stuLabelPaint.measureText(nameLbl) else 0f,
+                if (spec.showStudentId) stuLabelPaint.measureText(idLbl) else 0f
+            ) + fw * 0.025f
 
-            val line1Y = cursorY + bandH * 0.40f
-            canvas.drawText(nameLbl, headerLeft, line1Y, stuLabelPaint)
-            canvas.drawLine(headerLeft + lblPad, line1Y + 2f, headerRight, line1Y + 2f, studentRulePaint)
+            val line1Ratio = if (studentLines == 1) 0.72f else 0.40f
+            if (hasTopStudentLine) {
+                val line1Y = cursorY + bandH * line1Ratio
+                if (spec.showStudentName && spec.showScoreBox) {
+                    val splitX = headerLeft + (headerRight - headerLeft) * 0.64f
+                    canvas.drawText(nameLbl, headerLeft, line1Y, stuLabelPaint)
+                    canvas.drawLine(headerLeft + lblPad, line1Y + 2f, splitX - fw * 0.02f, line1Y + 2f, studentRulePaint)
+                    canvas.drawText(scoreLbl, splitX, line1Y, stuLabelPaint)
+                    val scorePad = stuLabelPaint.measureText(scoreLbl) + fw * 0.015f
+                    canvas.drawLine(splitX + scorePad, line1Y + 2f, headerRight, line1Y + 2f, studentRulePaint)
+                } else if (spec.showStudentName) {
+                    canvas.drawText(nameLbl, headerLeft, line1Y, stuLabelPaint)
+                    canvas.drawLine(headerLeft + lblPad, line1Y + 2f, headerRight, line1Y + 2f, studentRulePaint)
+                } else if (spec.showScoreBox) {
+                    canvas.drawText(scoreLbl, headerLeft, line1Y, stuLabelPaint)
+                    val scorePad = stuLabelPaint.measureText(scoreLbl) + fw * 0.02f
+                    canvas.drawLine(headerLeft + scorePad, line1Y + 2f, headerRight, line1Y + 2f, studentRulePaint)
+                }
+            }
 
-            val line2Y = cursorY + bandH * 0.84f
-            canvas.drawText(idLbl, headerLeft, line2Y, stuLabelPaint)
-            canvas.drawLine(headerLeft + lblPad, line2Y + 2f, headerRight, line2Y + 2f, studentRulePaint)
+            if (hasIdStudentLine) {
+                val line2Ratio = if (studentLines == 1) 0.72f else 0.84f
+                val line2Y = cursorY + bandH * line2Ratio
+                canvas.drawText(idLbl, headerLeft, line2Y, stuLabelPaint)
+                canvas.drawLine(headerLeft + lblPad, line2Y + 2f, headerRight, line2Y + 2f, studentRulePaint)
+            }
         }
 
-        canvas.drawLine(headerLeft, headerBottom, headerRight, headerBottom, linePaint)
-
-        // 3. Column Headers (enlarged)
-        val colHeaderBandPx = (toY(spec.gridTopV) - headerBottom).coerceAtLeast(16f)
-        val colHeaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF1E293B.toInt()
-            textSize = min(fw * 0.034f, colHeaderBandPx * 0.64f).coerceAtLeast(9.5f)
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            textAlign = Paint.Align.CENTER
+        if (showTitleRow || showSubjectRow || showStudentRows) {
+            canvas.drawLine(headerLeft, headerBottom, headerRight, headerBottom, linePaint)
         }
-        val headers = OmrSheetGeometry.computeColumnHeaders(spec)
-        for (col in headers) {
-            canvas.drawText("Q#", toX(col.labelU), toY(col.headerV), colHeaderPaint)
-            col.choiceUs.forEachIndexed { idx, u ->
-                val lbl = col.headerLabels.getOrElse(idx) { "" }
-                canvas.drawText(lbl, toX(u), toY(col.headerV), colHeaderPaint)
+
+        // 3. Column Headers (optional toggle)
+        if (spec.showColumnHeaders) {
+            val colHeaderBandPx = (toY(spec.gridTopV) - headerBottom).coerceAtLeast(16f)
+            val colHeaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFF1E293B.toInt()
+                textSize = min(fw * 0.034f, colHeaderBandPx * 0.64f).coerceAtLeast(9.5f)
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+            val headers = OmrSheetGeometry.computeColumnHeaders(spec)
+            for (col in headers) {
+                if (spec.showQuestionNumbers) {
+                    canvas.drawText("Q#", toX(col.labelU), toY(col.headerV), colHeaderPaint)
+                }
+                col.choiceUs.forEachIndexed { idx, u ->
+                    val lbl = col.headerLabels.getOrElse(idx) { "" }
+                    canvas.drawText(lbl, toX(u), toY(col.headerV), colHeaderPaint)
+                }
             }
         }
 
@@ -376,8 +434,10 @@ object TemplateExporter {
                 )
             }
 
-            val qBaseline = toY(rowV) - (qNumPaint.descent() + qNumPaint.ascent()) * 0.5f
-            canvas.drawText(q.toString().padStart(2, '0'), toX(qLabelU), qBaseline, qNumPaint)
+            if (spec.showQuestionNumbers) {
+                val qBaseline = toY(rowV) - (qNumPaint.descent() + qNumPaint.ascent()) * 0.5f
+                canvas.drawText(q.toString().padStart(2, '0'), toX(qLabelU), qBaseline, qNumPaint)
+            }
 
             if (qType == QuestionType.TEXT_ANSWER && tBox != null) {
                 val boxLeft = toX(tBox.uLeft)
@@ -402,13 +462,15 @@ object TemplateExporter {
                     } else {
                         canvas.drawCircle(bx, by, radiusPx, whitePaint)
                         canvas.drawCircle(bx, by, radiusPx, bubbleStrokePaint)
-                        bubbleLabelPaint.textSize = when {
-                            b.optionLetter.length >= 3 -> radiusPx * 0.66f
-                            b.optionLetter.length == 2 -> radiusPx * 0.78f
-                            else -> radiusPx * 0.98f
+                        if (spec.showBubbleLetters) {
+                            bubbleLabelPaint.textSize = when {
+                                b.optionLetter.length >= 3 -> radiusPx * 0.66f
+                                b.optionLetter.length == 2 -> radiusPx * 0.78f
+                                else -> radiusPx * 0.98f
+                            }
+                            val textY = by - (bubbleLabelPaint.descent() + bubbleLabelPaint.ascent()) * 0.5f
+                            canvas.drawText(b.optionLetter, bx, textY, bubbleLabelPaint)
                         }
-                        val textY = by - (bubbleLabelPaint.descent() + bubbleLabelPaint.ascent()) * 0.5f
-                        canvas.drawText(b.optionLetter, bx, textY, bubbleLabelPaint)
                     }
                 }
                 if (qType == QuestionType.YES_NO && qTargets.size == 2 && spec.columnsCount == 1) {
@@ -506,11 +568,84 @@ object TemplateExporter {
         return file.absolutePath
     }
 
-    fun loadSheetBitmap(path: String): Bitmap? {
+    fun loadSheetBitmap(path: String, maxDimensionPx: Int = 1600): Bitmap? {
         if (path.isBlank()) return null
         val f = File(path)
         if (!f.exists()) return null
-        return runCatching { android.graphics.BitmapFactory.decodeFile(path) }.getOrNull()
+        return runCatching {
+            val boundsOpts = android.graphics.BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            android.graphics.BitmapFactory.decodeFile(path, boundsOpts)
+            val srcW = boundsOpts.outWidth
+            val srcH = boundsOpts.outHeight
+            if (srcW <= 0 || srcH <= 0) {
+                return@runCatching android.graphics.BitmapFactory.decodeFile(path)
+            }
+            val sampleSize = computeInSampleSize(srcW, srcH, maxDimensionPx)
+            val decodeOpts = android.graphics.BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            android.graphics.BitmapFactory.decodeFile(path, decodeOpts)
+        }.getOrNull()
+    }
+
+    fun decodeSampledBitmapFromUri(
+        context: Context,
+        uri: Uri,
+        maxDimensionPx: Int = 1800
+    ): Bitmap? {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val src = android.graphics.ImageDecoder.createSource(context.contentResolver, uri)
+                android.graphics.ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                    decoder.isMutableRequired = true
+                    val srcW = info.size.width.coerceAtLeast(1)
+                    val srcH = info.size.height.coerceAtLeast(1)
+                    val maxDim = maxOf(srcW, srcH)
+                    if (maxDim > maxDimensionPx) {
+                        val scale = maxDimensionPx.toFloat() / maxDim.toFloat()
+                        decoder.setTargetSize(
+                            (srcW * scale).roundToInt().coerceAtLeast(1),
+                            (srcH * scale).roundToInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            } else {
+                val boundsOpts = android.graphics.BitmapFactory.Options().apply {
+                    inJustDecodeBounds = true
+                }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    android.graphics.BitmapFactory.decodeStream(stream, null, boundsOpts)
+                }
+                val srcW = boundsOpts.outWidth
+                val srcH = boundsOpts.outHeight
+                val sampleSize = if (srcW > 0 && srcH > 0) {
+                    computeInSampleSize(srcW, srcH, maxDimensionPx)
+                } else {
+                    1
+                }
+                val decodeOpts = android.graphics.BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inMutable = true
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    android.graphics.BitmapFactory.decodeStream(stream, null, decodeOpts)
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun computeInSampleSize(width: Int, height: Int, maxDimensionPx: Int): Int {
+        var inSampleSize = 1
+        var longest = maxOf(width, height)
+        while (longest / 2 >= maxDimensionPx) {
+            longest /= 2
+            inSampleSize *= 2
+        }
+        return inSampleSize.coerceAtLeast(1)
     }
 
     fun sheetFileSlug(quiz: QuizTemplate): String =
@@ -1706,14 +1841,15 @@ object TemplateExporter {
         val quizResults = results.filter { it.quizId == quiz.id }.sortedByDescending { it.percentage }
 
         val sb = StringBuilder()
-        sb.append("Student Name,Student ID,Score,Max Score,Percentage,Correct,Partial,Wrong,Blank")
+        sb.append("Student Name,Student ID,Class,Score,Max Score,Percentage,Correct,Partial,Wrong,Blank")
         for (q in 1..qCount) sb.append(",Q$q")
         sb.appendLine()
 
         for (res in quizResults) {
             val safeName = "\"${res.studentName.replace("\"", "\"\"")}\""
             val safeCode = "\"${res.studentCode.replace("\"", "\"\"")}\""
-            sb.append("$safeName,$safeCode,${res.score},${res.maxScore},${res.percentage},${res.correctCount},${res.partialCount},${res.wrongCount},${res.blankCount}")
+            val safeClass = "\"${res.className.replace("\"", "\"\"")}\""
+            sb.append("$safeName,$safeCode,$safeClass,${res.score},${res.maxScore},${res.percentage},${res.correctCount},${res.partialCount},${res.wrongCount},${res.blankCount}")
             for (q in 1..qCount) {
                 val key = q.toString()
                 val ans = if (quiz.typeFor(q) == QuestionType.TEXT_ANSWER) {
@@ -1797,6 +1933,44 @@ object TemplateExporter {
             shareUri = uri,
             fileName = fileName,
             mimeType = "application/pdf",
+            savedToPublicFolder = savedPublic
+        )
+    }
+
+    fun exportExamDocx(
+        context: Context,
+        quiz: QuizTemplate,
+        fallbackSchoolName: String = "",
+        fallbackSubject: String = "",
+        fallbackCurriculum: String = "",
+        fallbackExamTime: String = "",
+        includeOmrSheetImage: Boolean = true,
+        includeAnswerKeyPage: Boolean = false,
+        arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN
+    ): ExportOutcome {
+        val safeSlug = sheetFileSlug(quiz)
+        val fileName = "${safeSlug}_${quiz.templateCode}_exam.docx"
+        val mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        val bytes = WordDocxExporter.renderExamDocxBytes(
+            quiz = quiz,
+            fallbackSchoolName = fallbackSchoolName,
+            fallbackSubject = fallbackSubject,
+            fallbackCurriculum = fallbackCurriculum,
+            fallbackExamTime = fallbackExamTime,
+            includeOmrSheetImage = includeOmrSheetImage,
+            includeAnswerKeyPage = includeAnswerKeyPage,
+            arabicNumeralStyle = arabicNumeralStyle
+        )
+
+        val cacheFile = createCacheExportFile(context, fileName)
+        cacheFile.writeBytes(bytes)
+        val savedPublic = saveFileToDownloads(context, fileName, mime, cacheFile)
+
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", cacheFile)
+        return ExportOutcome(
+            shareUri = uri,
+            fileName = fileName,
+            mimeType = mime,
             savedToPublicFolder = savedPublic
         )
     }
@@ -1898,6 +2072,35 @@ object TemplateExporter {
             ExamSpreadsheetCodec.renderTemplateXlsxBytes(quiz)
         } else {
             ExamSpreadsheetCodec.renderTemplateCsvBytes(quiz)
+        }
+
+        val cacheFile = createCacheExportFile(context, fileName)
+        cacheFile.writeBytes(bytes)
+        val savedPublic = saveFileToDownloads(context, fileName, mime, cacheFile)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", cacheFile)
+        return ExportOutcome(
+            shareUri = uri,
+            fileName = fileName,
+            mimeType = mime,
+            savedToPublicFolder = savedPublic
+        )
+    }
+
+    fun exportRosterSpreadsheetTemplate(
+        context: Context,
+        asXlsx: Boolean = true
+    ): ExportOutcome {
+        val ext = if (asXlsx) "xlsx" else "csv"
+        val mime = if (asXlsx) {
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        } else {
+            "text/csv"
+        }
+        val fileName = "OptiGrade_Classes_Students_Template.$ext"
+        val bytes = if (asXlsx) {
+            RosterSpreadsheetCodec.renderTemplateXlsxBytes()
+        } else {
+            RosterSpreadsheetCodec.renderTemplateCsvBytes()
         }
 
         val cacheFile = createCacheExportFile(context, fileName)

@@ -61,9 +61,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import com.example.data.model.QuestionType
 import com.example.data.model.QuizTemplate
 import com.example.data.model.ScanResult
+import com.example.data.model.SchoolClass
 import com.example.i18n.LocalAppStrings
 import com.example.omr.OmrGrader
 import com.example.omr.QuestionGradeStatus
@@ -77,6 +80,7 @@ import com.example.ui.components.QuestionTypePill
 import com.example.ui.components.QuizSelectorDropdown
 import com.example.ui.components.ScoreBadge
 import com.example.ui.components.SheetPhotoViewerDialog
+import com.example.ui.components.SyncDialogWindowLayoutDirection
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.EmeraldGrade
 import com.example.ui.theme.RoseError
@@ -90,6 +94,8 @@ import java.util.Locale
 fun ResultsScreen(
     quizzes: List<QuizTemplate>,
     selectedQuiz: QuizTemplate?,
+    classes: List<SchoolClass> = emptyList(),
+    selectedClass: SchoolClass? = null,
     resultsState: UiState<List<ScanResult>>,
     onSelectQuiz: (String) -> Unit,
     onNavigateToScan: () -> Unit,
@@ -100,6 +106,7 @@ fun ResultsScreen(
     val s = LocalAppStrings.current
     var searchQuery by remember { mutableStateOf("") }
     var filterBySelectedQuiz by remember { mutableStateOf(true) }
+    var filterClassId by remember(selectedClass?.id) { mutableStateOf(selectedClass?.id.orEmpty()) }
     var inspectingResult by remember { mutableStateOf<ScanResult?>(null) }
     var deletingResult by remember { mutableStateOf<ScanResult?>(null) }
 
@@ -116,15 +123,17 @@ fun ResultsScreen(
         }
         is UiState.Success -> {
             val allResults = resultsState.data
-            val filtered = remember(allResults, selectedQuiz, filterBySelectedQuiz, searchQuery) {
+            val filtered = remember(allResults, selectedQuiz, filterBySelectedQuiz, filterClassId, searchQuery) {
                 allResults.filter { res ->
                     val matchesQuiz = !filterBySelectedQuiz || selectedQuiz == null || res.quizId == selectedQuiz.id
+                    val matchesClass = filterClassId.isBlank() || res.classId == filterClassId
                     val q = searchQuery.trim().lowercase()
                     val matchesSearch = q.isEmpty() ||
                         res.studentName.lowercase().contains(q) ||
                         res.studentCode.lowercase().contains(q) ||
+                        res.className.lowercase().contains(q) ||
                         res.quizTitle.lowercase().contains(q)
-                    matchesQuiz && matchesSearch
+                    matchesQuiz && matchesClass && matchesSearch
                 }
             }
 
@@ -133,7 +142,7 @@ fun ResultsScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                item {
+                item(key = "results_header", contentType = "header") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(s.studentResultsHeading, style = MaterialTheme.typography.headlineSmall)
                         if (quizzes.isNotEmpty()) {
@@ -158,6 +167,29 @@ fun ResultsScreen(
                                 label = { Text("${s.allQuizzesFilter} (${allResults.size})") }
                             )
                         }
+                        if (classes.isNotEmpty()) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                item {
+                                    FilterChip(
+                                        selected = filterClassId.isBlank(),
+                                        onClick = { filterClassId = "" },
+                                        label = { Text(s.allClassesFilter) },
+                                        modifier = Modifier.testTag("results_filter_all_classes")
+                                    )
+                                }
+                                items(classes, key = { it.id }) { cls ->
+                                    FilterChip(
+                                        selected = filterClassId == cls.id,
+                                        onClick = { filterClassId = cls.id },
+                                        label = { Text(cls.name) },
+                                        modifier = Modifier.testTag("results_filter_class_${cls.id}")
+                                    )
+                                }
+                            }
+                        }
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
@@ -172,7 +204,7 @@ fun ResultsScreen(
                 }
 
                 if (filtered.isEmpty()) {
-                    item {
+                    item(key = "results_empty", contentType = "empty") {
                         EmptyStateCard(
                             icon = Icons.AutoMirrored.Rounded.FactCheck,
                             title = s.noResultsTitle,
@@ -185,7 +217,11 @@ fun ResultsScreen(
                         )
                     }
                 } else {
-                    items(filtered, key = { it.id }) { res ->
+                    items(
+                        items = filtered,
+                        key = { it.id },
+                        contentType = { "result_row" }
+                    ) { res ->
                         ResultRowCard(
                             result = res,
                             onClick = { inspectingResult = res },
@@ -235,6 +271,8 @@ fun ResultsScreen(
     }
 }
 
+private val resultDateFormat = ThreadLocal<SimpleDateFormat>()
+
 @Composable
 private fun ResultRowCard(
     result: ScanResult,
@@ -244,7 +282,10 @@ private fun ResultRowCard(
     val s = LocalAppStrings.current
     val dateStr = remember(result.scannedAtMillis, result.createdAtMillis) {
         val ts = if (result.scannedAtMillis > 0L) result.scannedAtMillis else result.createdAtMillis
-        SimpleDateFormat("MMM dd, HH:mm", Locale.getDefault()).format(Date(ts))
+        val fmt = resultDateFormat.get() ?: SimpleDateFormat("MMM dd, HH:mm", Locale.getDefault()).also {
+            resultDateFormat.set(it)
+        }
+        fmt.format(Date(ts))
     }
 
     Card(
@@ -283,6 +324,21 @@ private fun ResultRowCard(
                                 text = result.studentCode,
                                 style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (result.className.isNotBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = result.className,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -379,6 +435,7 @@ private fun ResultDetailEditDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        SyncDialogWindowLayoutDirection()
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
@@ -522,7 +579,11 @@ private fun ResultDetailEditDialog(
                         }
                     }
 
-                    items(evaluation.breakdowns.size) { idx ->
+                    items(
+                        count = evaluation.breakdowns.size,
+                        key = { evaluation.breakdowns[it].questionNumber },
+                        contentType = { "result_question_row" }
+                    ) { idx ->
                         val item = evaluation.breakdowns[idx]
                         val qNum = item.questionNumber
                         val statusColor = when (item.status) {

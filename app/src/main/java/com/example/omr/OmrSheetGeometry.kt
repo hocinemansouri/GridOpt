@@ -30,6 +30,19 @@ data class SheetSpec(
     val showSubject: Boolean = true,
     val showStudentInfo: Boolean = true,
     val showCode: Boolean = true,
+    val showSchoolName: Boolean = showTitle,
+    val showExamTime: Boolean = showSubject,
+    val showQuestionSummary: Boolean = showSubject,
+    val showStudentName: Boolean = showStudentInfo,
+    val showStudentId: Boolean = showStudentInfo,
+    val showScoreBox: Boolean = false,
+    val showColumnHeaders: Boolean = true,
+    val showQuestionNumbers: Boolean = true,
+    val showBubbleLetters: Boolean = true,
+    val customTitleLabel: String = "",
+    val customNameLabel: String = "",
+    val customIdLabel: String = "",
+    val customScoreLabel: String = "",
     val questionTypes: Map<Int, QuestionType> = emptyMap(),
     val questionOptions: Map<Int, List<String>> = emptyMap(),
     val gridChoiceColumns: Int = choicesPerQuestion.coerceIn(3, 6),
@@ -39,10 +52,12 @@ data class SheetSpec(
         questionCount = questionCount,
         columnsCount = columnsCount,
         omrWidthCm = omrWidthCm,
-        showTitle = showTitle,
-        showSubject = showSubject,
-        showStudentInfo = showStudentInfo,
-        showCode = showCode
+        showTitle = showTitle || showSchoolName,
+        showSubject = showSubject || showExamTime || showQuestionSummary,
+        showStudentInfo = showStudentName || showStudentId || showScoreBox,
+        showCode = showCode,
+        studentLines = (if (showStudentName || showScoreBox) 1 else 0) + (if (showStudentId) 1 else 0),
+        showColumnHeaders = showColumnHeaders
     )
 ) {
     val optionLetters: List<String> = headerLabels
@@ -87,6 +102,10 @@ data class SheetSpec(
                 listOf("A", "B", "C", "D", "E", "F").take(gridCols)
             }
             val widthCm = quiz.omrWidthCm.coerceIn(8.0f, 9.5f)
+            val cfg = quiz.effectiveOmrFieldConfig()
+            val hasTitleRow = cfg.showTitle || cfg.showSchoolName
+            val hasSubjectRow = cfg.hasAnySubjectBand()
+            val studentLines = cfg.studentLineCount()
 
             return SheetSpec(
                 questionCount = qCount,
@@ -97,10 +116,23 @@ data class SheetSpec(
                 subject = quiz.subject,
                 schoolName = quiz.schoolName,
                 examTime = quiz.examTime,
-                showTitle = quiz.omrShowTitle,
-                showSubject = quiz.omrShowSubject,
-                showStudentInfo = quiz.omrShowStudentInfo,
-                showCode = quiz.omrShowCode,
+                showTitle = cfg.showTitle,
+                showSubject = cfg.showSubject,
+                showStudentInfo = studentLines > 0,
+                showCode = cfg.showCode,
+                showSchoolName = cfg.showSchoolName,
+                showExamTime = cfg.showExamTime,
+                showQuestionSummary = cfg.showQuestionSummary,
+                showStudentName = cfg.showStudentName,
+                showStudentId = cfg.showStudentId,
+                showScoreBox = cfg.showScoreBox,
+                showColumnHeaders = cfg.showColumnHeaders,
+                showQuestionNumbers = cfg.showQuestionNumbers,
+                showBubbleLetters = cfg.showBubbleLetters,
+                customTitleLabel = cfg.customTitleLabel,
+                customNameLabel = cfg.customNameLabel,
+                customIdLabel = cfg.customIdLabel,
+                customScoreLabel = cfg.customScoreLabel,
                 questionTypes = typesMap,
                 questionOptions = optionsMap,
                 gridChoiceColumns = gridCols,
@@ -110,10 +142,12 @@ data class SheetSpec(
                     questionCount = qCount,
                     columnsCount = cols,
                     omrWidthCm = widthCm,
-                    showTitle = quiz.omrShowTitle,
-                    showSubject = quiz.omrShowSubject,
-                    showStudentInfo = quiz.omrShowStudentInfo,
-                    showCode = quiz.omrShowCode
+                    showTitle = hasTitleRow,
+                    showSubject = hasSubjectRow,
+                    showStudentInfo = studentLines > 0,
+                    showCode = cfg.showCode,
+                    studentLines = studentLines,
+                    showColumnHeaders = cfg.showColumnHeaders
                 )
             )
         }
@@ -160,13 +194,15 @@ object OmrSheetGeometry {
         showTitle: Boolean = true,
         showSubject: Boolean = true,
         showStudentInfo: Boolean = true,
-        showCode: Boolean = true
+        showCode: Boolean = true,
+        studentLines: Int = if (showStudentInfo) 2 else 0,
+        showColumnHeaders: Boolean = true
     ): OmrStripDimensionsCm {
         val qCount = questionCount.coerceIn(1, 60)
         val cols = columnsCount.coerceIn(1, 3)
         val totalWidthCm = omrWidthCm.coerceIn(8.0f, 9.5f)
-        val marginCm = 0.28f
-        val frameWidthCm = (totalWidthCm - 2f * marginCm).coerceAtLeast(7.0f)
+        val marginCm = 0.44f
+        val frameWidthCm = (totalWidthCm - 2f * marginCm).coerceAtLeast(6.8f)
 
         val rowsPerCol = ceil(qCount / cols.toDouble()).toInt().coerceAtLeast(1)
         val baseRowH = when (cols) {
@@ -179,10 +215,15 @@ object OmrSheetGeometry {
         var headerCm = 0.14f
         if (showTitle || showCode) headerCm += 0.54f
         if (showSubject) headerCm += 0.44f
-        if (showStudentInfo) headerCm += 0.88f
+        val effStudentLines = if (showStudentInfo) studentLines.coerceIn(0, 2) else 0
+        headerCm += when (effStudentLines) {
+            2 -> 0.88f
+            1 -> 0.48f
+            else -> 0f
+        }
         headerCm = headerCm.coerceAtLeast(0.28f)
 
-        val colHeaderCm = 0.46f
+        val colHeaderCm = if (showColumnHeaders) 0.46f else 0.16f
         val bottomPadCm = 0.34f
         val frameHeightCm = (headerCm + colHeaderCm + rowsPerCol * rowHeightCm + bottomPadCm).coerceAtLeast(4.6f)
         val totalHeightCm = frameHeightCm + 2f * marginCm

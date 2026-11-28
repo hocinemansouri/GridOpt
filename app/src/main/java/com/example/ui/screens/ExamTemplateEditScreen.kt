@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -54,10 +55,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ExamLabelId
 import com.example.data.model.ExamLabelZone
@@ -451,7 +454,8 @@ fun ExamTemplateEditScreen(
                         )
                     }
 
-                    // Visual A4 Paper Blueprint (always clean paper white with crisp slate ink)
+                    // Visual A4 Paper Blueprint (always clean paper white with physical L-to-R paper coordinates)
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Surface(
                         color = Color.White,
                         shape = RoundedCornerShape(14.dp),
@@ -679,6 +683,7 @@ fun ExamTemplateEditScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

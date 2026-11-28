@@ -1,10 +1,9 @@
 package com.example.data.local
 
 import androidx.room.Dao
-import androidx.room.Insert
-import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -15,7 +14,7 @@ interface OptiGradeDao {
     @Query("SELECT * FROM custom_question_types ORDER BY createdAt ASC")
     suspend fun getAllCustomQuestionTypesOnce(): List<CustomQuestionTypeEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertCustomQuestionType(entity: CustomQuestionTypeEntity)
 
     @Query("DELETE FROM custom_question_types WHERE id = :typeId")
@@ -42,13 +41,13 @@ interface OptiGradeDao {
     @Query("SELECT * FROM scan_results WHERE id = :resultId LIMIT 1")
     suspend fun getResultById(resultId: String): ScanResultEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertQuiz(quiz: QuizEntity)
 
     @Query("DELETE FROM quizzes WHERE id = :quizId")
     suspend fun deleteQuizById(quizId: String)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertResult(result: ScanResultEntity)
 
     @Query("DELETE FROM scan_results WHERE id = :resultId")
@@ -67,5 +66,81 @@ interface OptiGradeDao {
     suspend fun deleteResultAndRefreshCount(resultId: String, quizId: String, now: Long) {
         deleteResultById(resultId)
         refreshStudentCount(quizId, now)
+    }
+
+    // Classes & Roster Students
+    @Query("SELECT * FROM school_classes ORDER BY name COLLATE NOCASE ASC")
+    fun observeClasses(): Flow<List<SchoolClassEntity>>
+
+    @Query("SELECT * FROM school_classes ORDER BY name COLLATE NOCASE ASC")
+    suspend fun getAllClassesOnce(): List<SchoolClassEntity>
+
+    @Query("SELECT * FROM school_classes WHERE id = :classId LIMIT 1")
+    suspend fun getClassById(classId: String): SchoolClassEntity?
+
+    @Upsert
+    suspend fun upsertClass(entity: SchoolClassEntity)
+
+    @Upsert
+    suspend fun upsertClasses(entities: List<SchoolClassEntity>)
+
+    @Query("DELETE FROM school_classes WHERE id = :classId")
+    suspend fun deleteClassById(classId: String)
+
+    @Query("SELECT * FROM roster_students ORDER BY className COLLATE NOCASE ASC, fullName COLLATE NOCASE ASC")
+    fun observeStudents(): Flow<List<RosterStudentEntity>>
+
+    @Query("SELECT * FROM roster_students ORDER BY className COLLATE NOCASE ASC, fullName COLLATE NOCASE ASC")
+    suspend fun getAllStudentsOnce(): List<RosterStudentEntity>
+
+    @Query("SELECT * FROM roster_students WHERE classId = :classId ORDER BY fullName COLLATE NOCASE ASC")
+    suspend fun getStudentsForClassOnce(classId: String): List<RosterStudentEntity>
+
+    @Upsert
+    suspend fun upsertStudent(entity: RosterStudentEntity)
+
+    @Upsert
+    suspend fun upsertStudents(entities: List<RosterStudentEntity>)
+
+    @Query("DELETE FROM roster_students WHERE id = :studentId")
+    suspend fun deleteStudentById(studentId: String)
+
+    @Query("UPDATE roster_students SET className = :newClassName, updatedAt = :now WHERE classId = :classId")
+    suspend fun updateStudentClassNames(classId: String, newClassName: String, now: Long)
+
+    @Query("UPDATE school_classes SET studentCount = (SELECT COUNT(*) FROM roster_students WHERE classId = :classId), updatedAt = :now WHERE id = :classId")
+    suspend fun refreshClassStudentCount(classId: String, now: Long)
+
+    @Transaction
+    suspend fun saveStudentAndRefreshCount(entity: RosterStudentEntity, now: Long) {
+        upsertStudent(entity)
+        refreshClassStudentCount(entity.classId, now)
+    }
+
+    @Transaction
+    suspend fun deleteStudentAndRefreshCount(studentId: String, classId: String, now: Long) {
+        deleteStudentById(studentId)
+        refreshClassStudentCount(classId, now)
+    }
+
+    @Transaction
+    suspend fun saveClassAndSyncStudents(entity: SchoolClassEntity, now: Long) {
+        upsertClass(entity)
+        updateStudentClassNames(entity.id, entity.name, now)
+        refreshClassStudentCount(entity.id, now)
+    }
+
+    @Transaction
+    suspend fun importRosterBatch(
+        classes: List<SchoolClassEntity>,
+        students: List<RosterStudentEntity>,
+        now: Long
+    ) {
+        if (classes.isNotEmpty()) upsertClasses(classes)
+        if (students.isNotEmpty()) upsertStudents(students)
+        val affectedClassIds = (classes.map { it.id } + students.map { it.classId }).distinct()
+        for (cid in affectedClassIds) {
+            refreshClassStudentCount(cid, now)
+        }
     }
 }

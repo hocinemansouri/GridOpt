@@ -3,9 +3,9 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.ImageDecoder
-import android.os.Build
-import android.provider.MediaStore
+import android.net.Uri
+import android.os.SystemClock
+import android.util.Size
 import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -15,6 +15,8 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
@@ -44,18 +46,24 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.PersonSearch
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Quiz
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -70,9 +78,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,12 +101,18 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.text.style.TextOverflow
 import com.example.data.model.QuestionType
 import com.example.data.model.QuizTemplate
+import com.example.data.model.RosterStudent
+import com.example.data.model.ScanResult
+import com.example.data.model.SchoolClass
 import com.example.i18n.LocalAppStrings
 import com.example.omr.OmrGrader
 import com.example.omr.OmrScanOutput
 import com.example.omr.OmrScannerEngine
+import com.example.omr.OmrStabilityTracker
 import com.example.omr.QuestionGradeStatus
 import com.example.omr.ScanStatus
 import com.example.omr.SheetSpec
@@ -109,6 +124,7 @@ import com.example.ui.components.QuestionTypePill
 import com.example.ui.components.QuizSelectorDropdown
 import com.example.ui.components.ScoreBadge
 import com.example.ui.components.SheetPhotoViewerDialog
+import com.example.ui.components.SyncDialogWindowLayoutDirection
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.EmeraldGrade
 import com.example.ui.theme.OpticalTealBright
@@ -128,16 +144,26 @@ private data class LockedYFrameSnapshot(
 fun ScanScreen(
     quizzes: List<QuizTemplate>,
     selectedQuiz: QuizTemplate?,
+    classes: List<SchoolClass> = emptyList(),
+    students: List<RosterStudent> = emptyList(),
+    selectedClass: SchoolClass? = null,
+    selectedRosterStudent: RosterStudent? = null,
+    existingResults: List<ScanResult> = emptyList(),
     pendingReview: PendingScanReview?,
     isBusy: Boolean,
     onSelectQuiz: (String) -> Unit,
+    onSelectClass: (String?) -> Unit = {},
+    onSelectRosterStudent: (String?) -> Unit = {},
     onNavigateToQuizzes: () -> Unit,
     onProcessBitmap: (Bitmap, QuizTemplate) -> Unit,
+    onProcessPhotoUri: (Uri, QuizTemplate) -> Unit = { _, _ -> },
     onLiveFrameLocked: (QuizTemplate, OmrScanOutput, Bitmap?) -> Unit,
     onRunSampleScan: (QuizTemplate) -> Unit,
     onTogglePendingAnswer: (Int, String) -> Unit,
     onUpdateTextAnswer: (Int, String) -> Unit,
     onUpdateStudentInfo: (String, String) -> Unit,
+    onSelectPendingClass: (SchoolClass?) -> Unit = {},
+    onSelectPendingRosterStudent: (RosterStudent?) -> Unit = {},
     onCommitResult: () -> Unit,
     onDismissReview: () -> Unit,
     modifier: Modifier = Modifier
@@ -162,20 +188,7 @@ fun ScanScreen(
     ) { uri ->
         val quiz = selectedQuiz ?: return@rememberLauncherForActivityResult
         if (uri != null) {
-            val bmp = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    val src = ImageDecoder.createSource(context.contentResolver, uri)
-                    ImageDecoder.decodeBitmap(src) { decoder, _, _ ->
-                        decoder.isMutableRequired = true
-                    }
-                } else {
-                    @Suppress("DEPRECATION")
-                    MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
-                }
-            }.getOrNull()
-            if (bmp != null) {
-                onProcessBitmap(bmp, quiz)
-            }
+            onProcessPhotoUri(uri, quiz)
         }
     }
 
@@ -195,18 +208,28 @@ fun ScanScreen(
         return
     }
 
-    var liveOverlay by remember { mutableStateOf<OmrScanOutput?>(null) }
-    var autoCaptureEnabled by remember { mutableStateOf(true) }
-    var torchEnabled by remember { mutableStateOf(false) }
-    var consecutiveLockCount by remember { mutableIntStateOf(0) }
-    var lastStableSignature by remember { mutableStateOf<String?>(null) }
-    val latestLockedFrameRef = remember { AtomicReference<LockedYFrameSnapshot?>(null) }
+    // Live camera state is isolated inside LiveCameraCard to prevent 30fps screen-wide recompositions.
+
+    var showPreScanStudentPicker by remember { mutableStateOf(false) }
+    var classDropdownExpanded by remember { mutableStateOf(false) }
+    val gradedStudentIdsForQuiz = remember(existingResults, selectedQuiz.id) {
+        existingResults
+            .filter { it.quizId == selectedQuiz.id && it.studentId.isNotBlank() }
+            .map { it.studentId }
+            .toSet()
+    }
+    val gradedNamesForQuiz = remember(existingResults, selectedQuiz.id) {
+        existingResults
+            .filter { it.quizId == selectedQuiz.id }
+            .map { it.studentName.trim().lowercase() }
+            .toSet()
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         QuizSelectorDropdown(
             quizzes = quizzes,
@@ -214,180 +237,98 @@ fun ScanScreen(
             onSelectQuiz = onSelectQuiz
         )
 
-        Card(
-            shape = RoundedCornerShape(22.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xFF090E1A))
+        if (classes.isNotEmpty() || students.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (hasCameraPermission) {
-                    OmrCameraPreview(
-                        quiz = selectedQuiz,
-                        torchEnabled = torchEnabled,
-                        paused = pendingReview != null || isBusy,
-                        onAnalysisResult = { out, snapshot ->
-                            liveOverlay = out
-                            if (snapshot != null) {
-                                latestLockedFrameRef.set(snapshot)
-                            }
-                            if (autoCaptureEnabled && out.status == ScanStatus.LOCKED_AND_GRADED && out.confidence >= 0.72f) {
-                                val sig = out.detectedAnswers.entries.joinToString(";") { "${it.key}:${it.value.joinToString("")}" }
-                                if (sig == lastStableSignature) {
-                                    consecutiveLockCount++
-                                    if (consecutiveLockCount >= 2) {
-                                        consecutiveLockCount = 0
-                                        lastStableSignature = null
-                                        val bmp = latestLockedFrameRef.get()?.let { snap ->
-                                            OmrScannerEngine.yBytesToBitmap(
-                                                snap.yBytes, snap.width, snap.height, snap.rowStride, snap.rotationDegrees
-                                            )
-                                        }
-                                        onLiveFrameLocked(selectedQuiz, out, bmp)
-                                    }
-                                } else {
-                                    lastStableSignature = sig
-                                    consecutiveLockCount = 1
-                                }
-                            } else {
-                                consecutiveLockCount = 0
-                            }
+                Box(modifier = Modifier.weight(1f)) {
+                    FilterChip(
+                        selected = selectedClass != null,
+                        onClick = { classDropdownExpanded = true },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Groups, contentDescription = null, modifier = Modifier.size(16.dp))
                         },
-                        modifier = Modifier.fillMaxSize()
-                    )
-
-                    OmrArOverlay(
-                        output = liveOverlay,
-                        modifier = Modifier.fillMaxSize()
-                    )
-
-                    Row(
+                        label = {
+                            Text(
+                                text = selectedClass?.name ?: s.allClassesFilter,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val (pillText, pillColor) = when (liveOverlay?.status) {
-                            ScanStatus.LOCKED_AND_GRADED -> s.fourCornersLocked to EmeraldGrade
-                            ScanStatus.PARTIAL_MARKERS -> s.alignFourCorners to AmberWarn
-                            else -> s.pointCameraPrompt to Color(0xFF334155)
-                        }
-                        Surface(
-                            color = pillColor.copy(alpha = 0.88f),
-                            shape = RoundedCornerShape(99.dp)
+                            .testTag("scan_class_selector_chip")
+                    )
+                    if (classDropdownExpanded) {
+                        DropdownMenu(
+                            expanded = true,
+                            onDismissRequest = { classDropdownExpanded = false }
                         ) {
-                            Text(
-                                text = pillText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            DropdownMenuItem(
+                                text = { Text(s.allClassesFilter) },
+                                onClick = {
+                                    onSelectClass(null)
+                                    classDropdownExpanded = false
+                                }
                             )
-                        }
-
-                        Surface(
-                            color = Color.Black.copy(alpha = 0.55f),
-                            shape = CircleShape
-                        ) {
-                            IconButton(onClick = { torchEnabled = !torchEnabled }) {
-                                Icon(
-                                    imageVector = if (torchEnabled) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
-                                    contentDescription = "Torch",
-                                    tint = Color.White
+                            classes.forEach { cls ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text("${cls.name} (${s.localizedNumber(cls.studentCount)})")
+                                    },
+                                    onClick = {
+                                        onSelectClass(cls.id)
+                                        classDropdownExpanded = false
+                                    }
                                 )
                             }
                         }
                     }
-
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .background(Color.Black.copy(alpha = 0.55f))
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FilterChip(
-                            selected = autoCaptureEnabled,
-                            onClick = { autoCaptureEnabled = !autoCaptureEnabled },
-                            label = { Text(if (autoCaptureEnabled) s.autoLockOn else s.manualMode) }
-                        )
-
-                        Button(
-                            onClick = {
-                                val current = liveOverlay
-                                if (current != null && current.status == ScanStatus.LOCKED_AND_GRADED) {
-                                    val bmp = latestLockedFrameRef.get()?.let { snap ->
-                                        OmrScannerEngine.yBytesToBitmap(
-                                            snap.yBytes, snap.width, snap.height, snap.rowStride, snap.rotationDegrees
-                                        )
-                                    }
-                                    onLiveFrameLocked(selectedQuiz, current, bmp)
-                                }
-                            },
-                            enabled = liveOverlay?.status == ScanStatus.LOCKED_AND_GRADED,
-                            shape = CircleShape,
-                            modifier = Modifier.testTag("manual_capture_button")
-                        ) {
-                            Icon(Icons.Rounded.CameraAlt, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text(s.gradeNow)
-                        }
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CameraAlt,
-                            contentDescription = null,
-                            tint = OpticalTealBright,
-                            modifier = Modifier.size(52.dp)
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = s.cameraPermissionTitle,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = Color.White
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = s.cameraPermissionRationale,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFFCBD5E1)
-                        )
-                        Spacer(Modifier.height(18.dp))
-                        Button(
-                            onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
-                            modifier = Modifier.testTag("grant_camera_button")
-                        ) {
-                            Text(s.enableCamera)
-                        }
-                    }
                 }
 
-                if (isBusy) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.5f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = OpticalTealBright)
-                    }
-                }
+                FilterChip(
+                    selected = selectedRosterStudent != null,
+                    onClick = { showPreScanStudentPicker = true },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.PersonSearch, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = {
+                        Text(
+                            text = selectedRosterStudent?.fullName ?: s.nextStudentLabel,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    trailingIcon = if (selectedRosterStudent != null) {
+                        {
+                            IconButton(
+                                onClick = { onSelectRosterStudent(null) },
+                                modifier = Modifier.size(18.dp)
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = s.clearStudentSelection, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    } else null,
+                    modifier = Modifier
+                        .weight(1.25f)
+                        .testTag("scan_next_student_chip")
+                )
             }
         }
+
+        LiveCameraCard(
+            selectedQuiz = selectedQuiz,
+            hasCameraPermission = hasCameraPermission,
+            isReviewOpen = pendingReview != null,
+            isBusy = isBusy,
+            onRequestCameraPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+            onLiveFrameLocked = onLiveFrameLocked,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        )
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -425,16 +366,249 @@ fun ScanScreen(
         }
     }
 
+    if (showPreScanStudentPicker) {
+        RosterStudentPickerDialog(
+            classes = classes,
+            students = students,
+            initialClassId = selectedClass?.id.orEmpty(),
+            gradedStudentIds = gradedStudentIdsForQuiz,
+            gradedStudentNames = gradedNamesForQuiz,
+            onSelectStudent = { st ->
+                onSelectRosterStudent(st.id)
+                showPreScanStudentPicker = false
+            },
+            onDismiss = { showPreScanStudentPicker = false }
+        )
+    }
+
     if (pendingReview != null) {
         ScanReviewDialog(
             review = pendingReview,
+            classes = classes,
+            students = students,
+            existingResults = existingResults,
             isBusy = isBusy,
             onToggleAnswer = onTogglePendingAnswer,
             onUpdateTextAnswer = onUpdateTextAnswer,
             onUpdateStudentInfo = onUpdateStudentInfo,
+            onSelectPendingClass = onSelectPendingClass,
+            onSelectPendingStudent = onSelectPendingRosterStudent,
             onSave = onCommitResult,
             onDismiss = onDismissReview
         )
+    }
+}
+
+@Composable
+private fun LiveCameraCard(
+    selectedQuiz: QuizTemplate,
+    hasCameraPermission: Boolean,
+    isReviewOpen: Boolean,
+    isBusy: Boolean,
+    onRequestCameraPermission: () -> Unit,
+    onLiveFrameLocked: (QuizTemplate, OmrScanOutput, Bitmap?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val s = LocalAppStrings.current
+    var liveOverlay by remember { mutableStateOf<OmrScanOutput?>(null) }
+    var autoCaptureEnabled by remember { mutableStateOf(true) }
+    var torchEnabled by remember { mutableStateOf(false) }
+    var captureTriggered by remember { mutableStateOf(false) }
+    var captureCooldownUntilMs by remember { mutableLongStateOf(0L) }
+    var wasReviewOpen by remember { mutableStateOf(false) }
+    val stabilityTracker = remember(selectedQuiz.id) { OmrStabilityTracker(requiredFrames = 3) }
+    val latestLockedFrameRef = remember { AtomicReference<LockedYFrameSnapshot?>(null) }
+
+    LaunchedEffect(selectedQuiz.id) {
+        stabilityTracker.reset()
+        liveOverlay = null
+        latestLockedFrameRef.set(null)
+        captureTriggered = false
+    }
+
+    LaunchedEffect(isReviewOpen, isBusy) {
+        if (isReviewOpen) {
+            wasReviewOpen = true
+        } else if (wasReviewOpen) {
+            wasReviewOpen = false
+            captureCooldownUntilMs = SystemClock.elapsedRealtime() + 1400L
+            stabilityTracker.reset()
+            latestLockedFrameRef.set(null)
+            liveOverlay = null
+        }
+        if (!isBusy && !isReviewOpen) {
+            captureTriggered = false
+        }
+    }
+
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF090E1A))
+        ) {
+            if (hasCameraPermission) {
+                val isAnalyzerPaused = isReviewOpen || isBusy || captureTriggered
+                OmrCameraPreview(
+                    quiz = selectedQuiz,
+                    torchEnabled = torchEnabled,
+                    paused = isAnalyzerPaused,
+                    onAnalysisResult = { out, snapshot ->
+                        if (isReviewOpen || isBusy || captureTriggered) return@OmrCameraPreview
+                        liveOverlay = out
+                        if (snapshot != null) {
+                            latestLockedFrameRef.set(snapshot)
+                        }
+                        if (autoCaptureEnabled && SystemClock.elapsedRealtime() >= captureCooldownUntilMs) {
+                            val stability = stabilityTracker.update(out)
+                            if (stability.readyToCapture) {
+                                val snap = latestLockedFrameRef.getAndSet(null)
+                                if (snap != null) {
+                                    captureTriggered = true
+                                    val bmp = OmrScannerEngine.yBytesToBitmap(
+                                        snap.yBytes, snap.width, snap.height, snap.rowStride, snap.rotationDegrees
+                                    )
+                                    onLiveFrameLocked(selectedQuiz, out, bmp)
+                                }
+                            }
+                        } else {
+                            stabilityTracker.reset()
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                OmrArOverlay(
+                    output = liveOverlay,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val (pillText, pillColor) = when (liveOverlay?.status) {
+                        ScanStatus.LOCKED_AND_GRADED -> s.fourCornersLocked to EmeraldGrade
+                        ScanStatus.PARTIAL_MARKERS -> s.alignFourCorners to AmberWarn
+                        else -> s.pointCameraPrompt to Color(0xFF334155)
+                    }
+                    Surface(
+                        color = pillColor.copy(alpha = 0.88f),
+                        shape = RoundedCornerShape(99.dp)
+                    ) {
+                        Text(
+                            text = pillText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.55f),
+                        shape = CircleShape
+                    ) {
+                        IconButton(onClick = { torchEnabled = !torchEnabled }) {
+                            Icon(
+                                imageVector = if (torchEnabled) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
+                                contentDescription = "Torch",
+                                tint = Color.White
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = autoCaptureEnabled,
+                        onClick = { autoCaptureEnabled = !autoCaptureEnabled },
+                        label = { Text(if (autoCaptureEnabled) s.autoLockOn else s.manualMode) }
+                    )
+
+                    Button(
+                        onClick = {
+                            val current = liveOverlay
+                            val snap = latestLockedFrameRef.getAndSet(null)
+                            if (current != null && current.status == ScanStatus.LOCKED_AND_GRADED && snap != null && !captureTriggered) {
+                                captureTriggered = true
+                                stabilityTracker.reset()
+                                val bmp = OmrScannerEngine.yBytesToBitmap(
+                                    snap.yBytes, snap.width, snap.height, snap.rowStride, snap.rotationDegrees
+                                )
+                                onLiveFrameLocked(selectedQuiz, current, bmp)
+                            }
+                        },
+                        enabled = liveOverlay?.status == ScanStatus.LOCKED_AND_GRADED && !isBusy && !captureTriggered,
+                        shape = CircleShape,
+                        modifier = Modifier.testTag("manual_capture_button")
+                    ) {
+                        Icon(Icons.Rounded.CameraAlt, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(s.gradeNow)
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CameraAlt,
+                        contentDescription = null,
+                        tint = OpticalTealBright,
+                        modifier = Modifier.size(52.dp)
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = s.cameraPermissionTitle,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = Color.White
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = s.cameraPermissionRationale,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color(0xFFCBD5E1)
+                    )
+                    Spacer(Modifier.height(18.dp))
+                    Button(
+                        onClick = onRequestCameraPermission,
+                        modifier = Modifier.testTag("grant_camera_button")
+                    ) {
+                        Text(s.enableCamera)
+                    }
+                }
+            }
+
+            if (isBusy) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.5f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = OpticalTealBright)
+                }
+            }
+        }
     }
 }
 
@@ -449,16 +623,27 @@ private fun OmrCameraPreview(
     val lifecycleOwner = LocalLifecycleOwner.current
     val executor = remember { Executors.newSingleThreadExecutor() }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    var providerRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var analysisRef by remember { mutableStateOf<ImageAnalysis?>(null) }
+    var isDisposed by remember { mutableStateOf(false) }
 
     val spec = remember(quiz) { SheetSpec.fromQuiz(quiz) }
+    val currentPaused by rememberUpdatedState(paused)
+    val currentSpec by rememberUpdatedState(spec)
+    val currentOnAnalysisResult by rememberUpdatedState(onAnalysisResult)
 
     LaunchedEffect(torchEnabled, cameraRef) {
         cameraRef?.cameraControl?.enableTorch(torchEnabled)
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(lifecycleOwner) {
+        isDisposed = false
         onDispose {
-            executor.shutdown()
+            isDisposed = true
+            analysisRef?.clearAnalyzer()
+            runCatching { cameraRef?.cameraControl?.enableTorch(false) }
+            runCatching { providerRef?.unbindAll() }
+            executor.shutdownNow()
         }
     }
 
@@ -474,17 +659,30 @@ private fun OmrCameraPreview(
 
             val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
             cameraProviderFuture.addListener({
+                if (isDisposed) return@addListener
                 val provider = runCatching { cameraProviderFuture.get() }.getOrNull() ?: return@addListener
+                providerRef = provider
                 val preview = Preview.Builder().build().also {
                     it.surfaceProvider = previewView.surfaceProvider
                 }
+                val resolutionSelector = ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(1280, 960),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    )
+                    .build()
                 val analysis = ImageAnalysis.Builder()
+                    .setResolutionSelector(resolutionSelector)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
+                analysisRef = analysis
 
                 analysis.setAnalyzer(executor) { imageProxy: ImageProxy ->
                     try {
-                        if (!paused) {
+                        if (!isDisposed && !currentPaused) {
+                            val activeSpec = currentSpec
                             val yPlane = imageProxy.planes[0]
                             val buffer = yPlane.buffer
                             val bytes = ByteArray(buffer.remaining())
@@ -496,7 +694,7 @@ private fun OmrCameraPreview(
                                 height = imageProxy.height,
                                 rowStride = yPlane.rowStride,
                                 rotationDegrees = rotDeg,
-                                spec = spec
+                                spec = activeSpec
                             )
                             val snap = if (result.status == ScanStatus.LOCKED_AND_GRADED) {
                                 LockedYFrameSnapshot(
@@ -507,7 +705,11 @@ private fun OmrCameraPreview(
                                     rotationDegrees = rotDeg
                                 )
                             } else null
-                            previewView.post { onAnalysisResult(result, snap) }
+                            previewView.post {
+                                if (!isDisposed && !currentPaused) {
+                                    currentOnAnalysisResult(result, snap)
+                                }
+                            }
                         }
                     } finally {
                         imageProxy.close()
@@ -536,6 +738,9 @@ private fun OmrArOverlay(
     output: OmrScanOutput?,
     modifier: Modifier = Modifier
 ) {
+    val guidePath = remember { Path() }
+    val quadPath = remember { Path() }
+
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
@@ -546,75 +751,57 @@ private fun OmrArOverlay(
         val guideColor = Color.White.copy(alpha = 0.45f)
         val stroke = Stroke(width = 3.dp.toPx())
 
-        drawPath(
-            Path().apply {
-                moveTo(guidePadX, guidePadY + cornerLen)
-                lineTo(guidePadX, guidePadY)
-                lineTo(guidePadX + cornerLen, guidePadY)
-            },
-            color = guideColor,
-            style = stroke
-        )
-        drawPath(
-            Path().apply {
-                moveTo(w - guidePadX - cornerLen, guidePadY)
-                lineTo(w - guidePadX, guidePadY)
-                lineTo(w - guidePadX, guidePadY + cornerLen)
-            },
-            color = guideColor,
-            style = stroke
-        )
-        drawPath(
-            Path().apply {
-                moveTo(guidePadX, h - guidePadY - cornerLen)
-                lineTo(guidePadX, h - guidePadY)
-                lineTo(guidePadX + cornerLen, h - guidePadY)
-            },
-            color = guideColor,
-            style = stroke
-        )
-        drawPath(
-            Path().apply {
-                moveTo(w - guidePadX - cornerLen, h - guidePadY)
-                lineTo(w - guidePadX, h - guidePadY)
-                lineTo(w - guidePadX, h - guidePadY - cornerLen)
-            },
-            color = guideColor,
-            style = stroke
-        )
+        guidePath.reset()
+        guidePath.moveTo(guidePadX, guidePadY + cornerLen)
+        guidePath.lineTo(guidePadX, guidePadY)
+        guidePath.lineTo(guidePadX + cornerLen, guidePadY)
+
+        guidePath.moveTo(w - guidePadX - cornerLen, guidePadY)
+        guidePath.lineTo(w - guidePadX, guidePadY)
+        guidePath.lineTo(w - guidePadX, guidePadY + cornerLen)
+
+        guidePath.moveTo(guidePadX, h - guidePadY - cornerLen)
+        guidePath.lineTo(guidePadX, h - guidePadY)
+        guidePath.lineTo(guidePadX + cornerLen, h - guidePadY)
+
+        guidePath.moveTo(w - guidePadX - cornerLen, h - guidePadY)
+        guidePath.lineTo(w - guidePadX, h - guidePadY)
+        guidePath.lineTo(w - guidePadX, h - guidePadY - cornerLen)
+        drawPath(guidePath, color = guideColor, style = stroke)
 
         val scan = output ?: return@Canvas
         if (scan.imageWidth <= 0 || scan.imageHeight <= 0) return@Canvas
-        val sx = w / scan.imageWidth.toFloat()
-        val sy = h / scan.imageHeight.toFloat()
+        val scale = minOf(w / scan.imageWidth.toFloat(), h / scan.imageHeight.toFloat())
+        val offsetX = (w - scan.imageWidth * scale) * 0.5f
+        val offsetY = (h - scan.imageHeight * scale) * 0.5f
 
         scan.candidateMarkers.forEach { pt ->
             drawCircle(
                 color = AmberWarn.copy(alpha = 0.7f),
                 radius = 7.dp.toPx(),
-                center = Offset(pt.x * sx, pt.y * sy)
+                center = Offset(offsetX + pt.x * scale, offsetY + pt.y * scale)
             )
         }
 
         scan.corners?.let { quad ->
-            val path = Path().apply {
-                moveTo(quad.topLeft.x * sx, quad.topLeft.y * sy)
-                lineTo(quad.topRight.x * sx, quad.topRight.y * sy)
-                lineTo(quad.bottomRight.x * sx, quad.bottomRight.y * sy)
-                lineTo(quad.bottomLeft.x * sx, quad.bottomLeft.y * sy)
-                close()
-            }
-            drawPath(path, color = EmeraldGrade, style = Stroke(width = 3.dp.toPx()))
+            quadPath.reset()
+            quadPath.moveTo(offsetX + quad.topLeft.x * scale, offsetY + quad.topLeft.y * scale)
+            quadPath.lineTo(offsetX + quad.topRight.x * scale, offsetY + quad.topRight.y * scale)
+            quadPath.lineTo(offsetX + quad.bottomRight.x * scale, offsetY + quad.bottomRight.y * scale)
+            quadPath.lineTo(offsetX + quad.bottomLeft.x * scale, offsetY + quad.bottomLeft.y * scale)
+            quadPath.close()
+            drawPath(quadPath, color = EmeraldGrade, style = stroke)
         }
 
+        val bubbleStroke = Stroke(width = 2.5.dp.toPx())
         scan.bubbleEvaluations.forEach { eval ->
             if (eval.isMarked || eval.isAmbiguous) {
                 val color = if (eval.isAmbiguous) AmberWarn else OpticalTealBright
                 drawCircle(
                     color = color,
-                    radius = (eval.radiusPx * minOf(sx, sy)).coerceAtLeast(5f),
-                    center = Offset(eval.centerImg.x * sx, eval.centerImg.y * sy),
-                    style = Stroke(width = 2.5.dp.toPx())
+                    radius = (eval.radiusPx * scale).coerceAtLeast(5f),
+                    center = Offset(offsetX + eval.centerImg.x * scale, offsetY + eval.centerImg.y * scale),
+                    style = bubbleStroke
                 )
             }
         }
@@ -625,25 +812,41 @@ private fun OmrArOverlay(
 @Composable
 private fun ScanReviewDialog(
     review: PendingScanReview,
+    classes: List<SchoolClass>,
+    students: List<RosterStudent>,
+    existingResults: List<ScanResult>,
     isBusy: Boolean,
     onToggleAnswer: (Int, String) -> Unit,
     onUpdateTextAnswer: (Int, String) -> Unit,
     onUpdateStudentInfo: (String, String) -> Unit,
+    onSelectPendingClass: (SchoolClass?) -> Unit,
+    onSelectPendingStudent: (RosterStudent?) -> Unit,
     onSave: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val s = LocalAppStrings.current
     var showOverlayOnThumb by remember { mutableStateOf(true) }
     var showFullPhotoViewer by remember { mutableStateOf(false) }
+    var showStudentPicker by remember { mutableStateOf(false) }
+    var reviewClassMenuExpanded by remember { mutableStateOf(false) }
 
     val evaluation = remember(review.quiz, review.editableAnswers, review.editableTextAnswers) {
         OmrGrader.grade(review.quiz, review.editableAnswers, review.editableTextAnswers)
+    }
+    val gradedIds = remember(existingResults, review.quiz.id) {
+        existingResults.filter { it.quizId == review.quiz.id && it.studentId.isNotBlank() }
+            .map { it.studentId }.toSet()
+    }
+    val gradedNames = remember(existingResults, review.quiz.id) {
+        existingResults.filter { it.quizId == review.quiz.id }
+            .map { it.studentName.trim().lowercase() }.toSet()
     }
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        SyncDialogWindowLayoutDirection()
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
@@ -842,6 +1045,82 @@ private fun ScanReviewDialog(
                         }
                     }
 
+                    if (classes.isNotEmpty() || students.isNotEmpty()) {
+                        item {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            FilterChip(
+                                                selected = review.classId.isNotBlank(),
+                                                onClick = { reviewClassMenuExpanded = true },
+                                                leadingIcon = {
+                                                    Icon(Icons.Rounded.Groups, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                },
+                                                label = {
+                                                    Text(
+                                                        text = review.className.ifBlank { s.noClassSelected },
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("review_class_chip")
+                                            )
+                                            if (reviewClassMenuExpanded) {
+                                                DropdownMenu(
+                                                    expanded = true,
+                                                    onDismissRequest = { reviewClassMenuExpanded = false }
+                                                ) {
+                                                    DropdownMenuItem(
+                                                        text = { Text(s.noClassSelected) },
+                                                        onClick = {
+                                                            onSelectPendingClass(null)
+                                                            reviewClassMenuExpanded = false
+                                                        }
+                                                    )
+                                                    classes.forEach { cls ->
+                                                        DropdownMenuItem(
+                                                            text = { Text("${cls.name} (${s.localizedNumber(cls.studentCount)})") },
+                                                            onClick = {
+                                                                onSelectPendingClass(cls)
+                                                                reviewClassMenuExpanded = false
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Button(
+                                            onClick = { showStudentPicker = true },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            modifier = Modifier.testTag("review_pick_student_btn")
+                                        ) {
+                                            Icon(Icons.Rounded.PersonSearch, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(s.pickSavedStudent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     item {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedTextField(
@@ -873,7 +1152,11 @@ private fun ScanReviewDialog(
                         )
                     }
 
-                    items(evaluation.breakdowns.size) { idx ->
+                    items(
+                        count = evaluation.breakdowns.size,
+                        key = { evaluation.breakdowns[it].questionNumber },
+                        contentType = { "review_question_row" }
+                    ) { idx ->
                         val item = evaluation.breakdowns[idx]
                         val qNum = item.questionNumber
                         val isAmbiguous = qNum in review.scanOutput.ambiguousQuestions
@@ -1053,6 +1336,21 @@ private fun ScanReviewDialog(
         }
     }
 
+    if (showStudentPicker) {
+        RosterStudentPickerDialog(
+            classes = classes,
+            students = students,
+            initialClassId = review.classId,
+            gradedStudentIds = gradedIds,
+            gradedStudentNames = gradedNames,
+            onSelectStudent = { st ->
+                onSelectPendingStudent(st)
+                showStudentPicker = false
+            },
+            onDismiss = { showStudentPicker = false }
+        )
+    }
+
     if (showFullPhotoViewer && review.previewBitmap != null) {
         SheetPhotoViewerDialog(
             bitmap = review.previewBitmap,
@@ -1061,5 +1359,164 @@ private fun ScanReviewDialog(
             annotatedBitmap = review.annotatedBitmap,
             onDismiss = { showFullPhotoViewer = false }
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RosterStudentPickerDialog(
+    classes: List<SchoolClass>,
+    students: List<RosterStudent>,
+    initialClassId: String,
+    gradedStudentIds: Set<String>,
+    gradedStudentNames: Set<String>,
+    onSelectStudent: (RosterStudent) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val s = LocalAppStrings.current
+    var activeClassFilterId by remember(initialClassId) { mutableStateOf(initialClassId) }
+    var search by remember { mutableStateOf("") }
+
+    val filtered = remember(students, activeClassFilterId, search) {
+        val q = search.trim().lowercase()
+        students.filter { st ->
+            val matchesClass = activeClassFilterId.isBlank() || st.classId == activeClassFilterId
+            val matchesSearch = q.isEmpty() ||
+                st.fullName.lowercase().contains(q) ||
+                st.studentCode.lowercase().contains(q) ||
+                st.className.lowercase().contains(q)
+            matchesClass && matchesSearch
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        SyncDialogWindowLayoutDirection()
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .heightIn(max = 700.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(s.pickSavedStudent, style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = onDismiss) { Text(s.close) }
+                }
+
+                if (classes.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = activeClassFilterId.isBlank(),
+                            onClick = { activeClassFilterId = "" },
+                            label = { Text(s.allClassesFilter) }
+                        )
+                        classes.forEach { cls ->
+                            FilterChip(
+                                selected = activeClassFilterId == cls.id,
+                                onClick = { activeClassFilterId = cls.id },
+                                label = { Text(cls.name) }
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    placeholder = { Text(s.searchStudentPickerHint) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("student_picker_search_input")
+                )
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 160.dp, max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (filtered.isEmpty()) {
+                        item {
+                            Text(
+                                text = s.noStudentsInClass,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 16.dp)
+                            )
+                        }
+                    } else {
+                        items(filtered, key = { it.id }) { st ->
+                            val isGraded = st.id in gradedStudentIds || st.fullName.trim().lowercase() in gradedStudentNames
+                            Surface(
+                                onClick = { onSelectStudent(st) },
+                                color = if (isGraded) {
+                                    EmeraldGrade.copy(alpha = 0.08f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isGraded) EmeraldGrade.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("pick_student_row_${st.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = st.fullName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = listOf(st.className, st.studentCode).filter { it.isNotBlank() }.joinToString(" • "),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (isGraded) {
+                                        Surface(
+                                            color = EmeraldGrade.copy(alpha = 0.16f),
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Text(
+                                                text = "✓ ${s.alreadyGradedTag}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = EmeraldGrade,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

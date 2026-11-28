@@ -1,6 +1,5 @@
 package com.example.omr
 
-import com.example.data.model.CUSTOM_QUESTION_TYPE_PREFIX
 import com.example.data.model.ExamQuestionContent
 import com.example.data.model.QuestionType
 import com.example.data.model.QuizTemplate
@@ -8,9 +7,9 @@ import kotlin.random.Random
 
 object ExamVersionGenerator {
 
-    private val VERSION_LABELS = listOf("A", "B", "C", "D", "E", "F")
-    private val VERSION_SUFFIX_REGEX = Regex("""\s*\((?:Version|نموذج)\s+[A-F]\)\s*$""")
-    private val CODE_SUFFIX_REGEX = Regex("""-[A-F]$""")
+    private val VERSION_LABELS = ('A'..'Z').map { it.toString() }
+    private val VERSION_SUFFIX_REGEX = Regex("""\s*\((?:Version|نموذج)\s+[A-Z0-9]+\)\s*$""")
+    private val CODE_SUFFIX_REGEX = Regex("""-[A-Z]$""")
 
     fun generateVersions(
         baseQuiz: QuizTemplate,
@@ -20,7 +19,7 @@ object ExamVersionGenerator {
         isArabic: Boolean = false,
         random: Random = Random.Default
     ): List<QuizTemplate> {
-        val count = versionCount.coerceIn(2, 6)
+        val count = versionCount.coerceIn(2, VERSION_LABELS.size)
         val qCount = baseQuiz.questionCount.toInt().coerceIn(1, 60)
 
         val cleanTitle = baseQuiz.title.replace(VERSION_SUFFIX_REGEX, "").trim()
@@ -58,14 +57,14 @@ object ExamVersionGenerator {
                 val oldContent = baseQuiz.questionContents[oldKey]
                 val oldAnswers = baseQuiz.answerKey[oldKey].orEmpty()
 
+                val hasOptionTexts = oldContent?.optionTexts?.values?.any { it.isNotBlank() } == true
                 val canShuffleOptions = shuffleOptions &&
                     !fmt.isTextAnswer &&
                     !fmt.isYesNo &&
                     fmt.options.size >= 2 &&
-                    (!rawType.startsWith(CUSTOM_QUESTION_TYPE_PREFIX) ||
-                        fmt.options == fmt.options)
+                    hasOptionTexts
 
-                if (canShuffleOptions && fmt.baseType != null) {
+                if (canShuffleOptions && oldContent != null) {
                     val opts = fmt.options
                     val permOpts = opts.shuffled(random)
                     // Map old option letter -> new option position letter
@@ -75,19 +74,17 @@ object ExamVersionGenerator {
                     opts.forEachIndexed { pos, targetLetter ->
                         val srcLetter = permOpts[pos]
                         oldToNewLetter[srcLetter] = targetLetter
-                        val txt = oldContent?.optionTexts?.get(srcLetter).orEmpty()
+                        val txt = oldContent.optionTexts[srcLetter].orEmpty()
                         if (txt.isNotBlank()) {
                             newOptTexts[targetLetter] = txt
                         }
                     }
                     val mappedAnswers = oldAnswers.mapNotNull { oldToNewLetter[it] }.distinct()
                     newAnswerKey[newKey] = mappedAnswers
-                    if (oldContent != null || newOptTexts.isNotEmpty()) {
-                        newContents[newKey] = ExamQuestionContent(
-                            prompt = oldContent?.prompt.orEmpty(),
-                            optionTexts = newOptTexts
-                        )
-                    }
+                    newContents[newKey] = ExamQuestionContent(
+                        prompt = oldContent.prompt,
+                        optionTexts = newOptTexts
+                    )
                 } else {
                     if (oldAnswers.isNotEmpty()) {
                         newAnswerKey[newKey] = oldAnswers

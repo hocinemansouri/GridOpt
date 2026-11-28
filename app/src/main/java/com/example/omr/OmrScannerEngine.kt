@@ -119,7 +119,7 @@ object OmrScannerEngine {
     ): Bitmap {
         val rotW = if (rotationDegrees == 90 || rotationDegrees == 270) height else width
         val rotH = if (rotationDegrees == 90 || rotationDegrees == 270) width else height
-        val maxDim = 1080
+        val maxDim = 1600
         val step = max(1, max(rotW, rotH) / maxDim)
         val outW = (rotW / step).coerceAtLeast(16)
         val outH = (rotH / step).coerceAtLeast(16)
@@ -143,6 +143,112 @@ object OmrScannerEngine {
             }
         }
         return Bitmap.createBitmap(pixels, outW, outH, Bitmap.Config.ARGB_8888)
+    }
+
+    /**
+     * Captures and perspective-warps the detected 4-corner OMR sheet zone (including its margin
+     * quiet zone around the 4 corner markers) into a crisp, upright bitmap for final grading.
+     */
+    fun extractAlignedSheetBitmap(
+        sourceBitmap: Bitmap,
+        scanOutput: OmrScanOutput,
+        spec: SheetSpec,
+        targetWidthPx: Int = 960
+    ): Bitmap? {
+        val corners = scanOutput.corners ?: return null
+        if (scanOutput.imageWidth <= 0 || scanOutput.imageHeight <= 0) return null
+
+        val scaleX = sourceBitmap.width.toFloat() / scanOutput.imageWidth.toFloat()
+        val scaleY = sourceBitmap.height.toFloat() / scanOutput.imageHeight.toFloat()
+
+        val homography = solveHomography(
+            src = arrayOf(
+                Point2f(0f, 0f),
+                Point2f(1f, 0f),
+                Point2f(0f, 1f),
+                Point2f(1f, 1f)
+            ),
+            dst = arrayOf(
+                Point2f(corners.topLeft.x * scaleX, corners.topLeft.y * scaleY),
+                Point2f(corners.topRight.x * scaleX, corners.topRight.y * scaleY),
+                Point2f(corners.bottomLeft.x * scaleX, corners.bottomLeft.y * scaleY),
+                Point2f(corners.bottomRight.x * scaleX, corners.bottomRight.y * scaleY)
+            )
+        ) ?: return null
+
+        val dims = spec.stripDimensionsCm
+        val outW = targetWidthPx.coerceIn(480, 1400)
+        val outH = (outW * (dims.totalHeightCm / dims.totalWidthCm))
+            .roundToInt()
+            .coerceIn(320, 2200)
+
+        val padU = (dims.marginCm / dims.frameWidthCm).coerceIn(0.02f, 0.14f)
+        val padV = (dims.marginCm / dims.frameHeightCm).coerceIn(0.02f, 0.14f)
+        val uSpan = 1f + 2f * padU
+        val vSpan = 1f + 2f * padV
+
+        val srcW = sourceBitmap.width
+        val srcH = sourceBitmap.height
+        val srcPixels = IntArray(srcW * srcH)
+        sourceBitmap.getPixels(srcPixels, 0, srcW, 0, 0, srcW, srcH)
+
+        val outPixels = IntArray(outW * outH)
+        val denomW = (outW - 1).coerceAtLeast(1).toFloat()
+        val denomH = (outH - 1).coerceAtLeast(1).toFloat()
+
+        for (py in 0 until outH) {
+            val v = -padV + (py / denomH) * vSpan
+            val rowOff = py * outW
+            for (px in 0 until outW) {
+                val u = -padU + (px / denomW) * uSpan
+                val pt = applyHomography(homography, u, v)
+                outPixels[rowOff + px] = sampleBilinearPixel(srcPixels, srcW, srcH, pt.x, pt.y)
+            }
+        }
+        return Bitmap.createBitmap(outPixels, outW, outH, Bitmap.Config.ARGB_8888)
+    }
+
+    private fun sampleBilinearPixel(
+        pixels: IntArray,
+        w: Int,
+        h: Int,
+        x: Float,
+        y: Float
+    ): Int {
+        if (x < 0f || y < 0f || x >= (w - 1).toFloat() || y >= (h - 1).toFloat()) {
+            val cx = x.roundToInt().coerceIn(0, w - 1)
+            val cy = y.roundToInt().coerceIn(0, h - 1)
+            return pixels[cy * w + cx]
+        }
+        val x0 = x.toInt()
+        val y0 = y.toInt()
+        val x1 = min(w - 1, x0 + 1)
+        val y1 = min(h - 1, y0 + 1)
+        val fx = x - x0
+        val fy = y - y0
+        val w00 = (1f - fx) * (1f - fy)
+        val w10 = fx * (1f - fy)
+        val w01 = (1f - fx) * fy
+        val w11 = fx * fy
+
+        val c00 = pixels[y0 * w + x0]
+        val c10 = pixels[y0 * w + x1]
+        val c01 = pixels[y1 * w + x0]
+        val c11 = pixels[y1 * w + x1]
+
+        val r = (((c00 ushr 16) and 0xFF) * w00 +
+            ((c10 ushr 16) and 0xFF) * w10 +
+            ((c01 ushr 16) and 0xFF) * w01 +
+            ((c11 ushr 16) and 0xFF) * w11).roundToInt().coerceIn(0, 255)
+        val g = (((c00 ushr 8) and 0xFF) * w00 +
+            ((c10 ushr 8) and 0xFF) * w10 +
+            ((c01 ushr 8) and 0xFF) * w01 +
+            ((c11 ushr 8) and 0xFF) * w11).roundToInt().coerceIn(0, 255)
+        val b = ((c00 and 0xFF) * w00 +
+            (c10 and 0xFF) * w10 +
+            (c01 and 0xFF) * w01 +
+            (c11 and 0xFF) * w11).roundToInt().coerceIn(0, 255)
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
     }
 
     fun cropTextBoxSnapshots(
@@ -205,6 +311,21 @@ object OmrScannerEngine {
         h: Int,
         spec: SheetSpec
     ): OmrScanOutput {
+        // 0. Global Brightness & Contrast Gate: reject black, covered, or flat frames immediately
+        if (!hasSufficientSheetContrast(lum, w, h)) {
+            return OmrScanOutput(
+                status = ScanStatus.NO_SHEET_FOUND,
+                imageWidth = w,
+                imageHeight = h,
+                corners = null,
+                candidateMarkers = emptyList(),
+                bubbleEvaluations = emptyList(),
+                detectedAnswers = emptyMap(),
+                ambiguousQuestions = emptySet(),
+                confidence = 0f
+            )
+        }
+
         // 1. Build Integral Image in O(W*H)
         val integral = DoubleArray(w * h)
         for (y in 0 until h) {
@@ -217,10 +338,11 @@ object OmrScannerEngine {
             }
         }
 
-        // 2. Bradley-Roth Adaptive Thresholding
+        // 2. Noise-Resistant Bradley-Roth Adaptive Thresholding
         val bin = ByteArray(w * h)
         val halfWin = max(10, min(w, h) / 28)
-        val tFactor = 0.84 // pixel < 0.84 * localMean => dark ink
+        val tFactor = 0.84 // pixel < 0.84 * localMean AND >= 14 lum darker => dark ink
+        val minLocalDrop = 14.0
         for (y in 0 until h) {
             val y0 = max(0, y - halfWin)
             val y1 = min(h - 1, y + halfWin)
@@ -230,15 +352,17 @@ object OmrScannerEngine {
                 val x1 = min(w - 1, x + halfWin)
                 val area = (x1 - x0 + 1) * (y1 - y0 + 1)
                 val sum = rectSum(integral, w, x0, y0, x1, y1)
-                if (lum[rowOff + x] * area < sum * tFactor) {
+                val localMean = sum / area
+                val px = lum[rowOff + x].toDouble()
+                if (px < localMean * tFactor && (localMean - px) >= minLocalDrop) {
                     bin[rowOff + x] = 1
                 }
             }
         }
 
-        // 3. Detect 4 Concentric Fiducial Markers
-        val candidates = detectFiducialCandidates(bin, w, h)
-        val bestQuad = selectBestFiducialQuad(candidates, w, h)
+        // 3. Detect 4 Concentric Fiducial Markers (verified in both binary & luminance)
+        val candidates = detectFiducialCandidates(lum, bin, w, h)
+        val quadMatch = selectBestFiducialQuad(candidates, lum, w, h, spec)
             ?: return OmrScanOutput(
                 status = if (candidates.size >= 2) ScanStatus.PARTIAL_MARKERS else ScanStatus.NO_SHEET_FOUND,
                 imageWidth = w,
@@ -251,33 +375,10 @@ object OmrScannerEngine {
                 confidence = 0f
             )
 
-        // 4. Solve Projective Homography from Fiducial Space [0..1]^2 -> Image Space
-        val homography = solveHomography(
-            src = arrayOf(
-                Point2f(0f, 0f),
-                Point2f(1f, 0f),
-                Point2f(0f, 1f),
-                Point2f(1f, 1f)
-            ),
-            dst = arrayOf(
-                bestQuad.topLeft,
-                bestQuad.topRight,
-                bestQuad.bottomLeft,
-                bestQuad.bottomRight
-            )
-        ) ?: return OmrScanOutput(
-            status = ScanStatus.PARTIAL_MARKERS,
-            imageWidth = w,
-            imageHeight = h,
-            corners = bestQuad,
-            candidateMarkers = candidates.map { Point2f(it.cx, it.cy) },
-            bubbleEvaluations = emptyList(),
-            detectedAnswers = emptyMap(),
-            ambiguousQuestions = emptySet(),
-            confidence = 0f
-        )
+        val bestQuad = quadMatch.corners
+        val homography = quadMatch.homography
 
-        // 5. Evaluate Every Bubble via Inner-Core vs Outer-Annulus Sampling
+        // 4. Evaluate Every Bubble via Local-Paper-Referenced Core vs Annulus Sampling
         val targets = OmrSheetGeometry.computeBubblePositions(spec)
         val rawSamples = ArrayList<RawBubbleSample>(targets.size)
 
@@ -289,19 +390,19 @@ object OmrScannerEngine {
             val ry = hypot(bottomEdge.x - center.x, bottomEdge.y - center.y)
             val radiusPx = ((rx + ry) * 0.5f).coerceIn(3f, min(w, h) * 0.08f)
 
-            val sample = sampleBubble(lum, bin, w, h, center.x, center.y, radiusPx)
+            val sample = sampleBubble(lum, w, h, center.x, center.y, radiusPx)
             rawSamples.add(RawBubbleSample(target, center, radiusPx, sample.fillScore, sample.contrastDelta))
         }
 
-        // 6. Adaptive Multi-Answer Classification
+        // 5. Adaptive Multi-Answer Classification
         val sortedScores = rawSamples.map { it.fillScore }.sorted()
         val blankBaseline = if (sortedScores.isNotEmpty()) {
-            sortedScores[(sortedScores.size * 0.20).toInt().coerceIn(0, sortedScores.lastIndex)]
+            sortedScores[(sortedScores.size * 0.25).toInt().coerceIn(0, sortedScores.lastIndex)]
         } else 0f
 
-        val threshold = max(0.38f, blankBaseline + 0.24f).coerceAtMost(0.68f)
-        val ambiguousLow = threshold - 0.09f
-        val ambiguousHigh = threshold + 0.05f
+        val threshold = max(0.30f, blankBaseline + 0.19f).coerceAtMost(0.58f)
+        val ambiguousLow = (threshold - 0.08f).coerceAtLeast(0.18f)
+        val ambiguousHigh = (threshold + 0.04f).coerceAtMost(0.64f)
 
         val evaluations = ArrayList<BubbleEvaluation>(rawSamples.size)
         val answersMap = linkedMapOf<Int, MutableList<String>>()
@@ -310,7 +411,7 @@ object OmrScannerEngine {
 
         for (s in rawSamples) {
             val isMarked = s.fillScore >= threshold && s.contrastDelta >= 22f
-            val isAmbiguous = s.fillScore in ambiguousLow..ambiguousHigh && s.contrastDelta >= 14f
+            val isAmbiguous = !isMarked && s.fillScore in ambiguousLow..ambiguousHigh && s.contrastDelta >= 15f
             if (isAmbiguous) {
                 ambiguousQuestions.add(s.target.questionNumber)
             }
@@ -318,7 +419,7 @@ object OmrScannerEngine {
                 answersMap.getOrPut(s.target.questionNumber) { mutableListOf() }
                     .add(s.target.optionLetter)
             }
-            separationAccum += abs(s.fillScore - threshold).coerceAtMost(0.4f)
+            separationAccum += abs(s.fillScore - threshold).coerceAtMost(0.36f)
             evaluations.add(
                 BubbleEvaluation(
                     target = s.target,
@@ -333,8 +434,9 @@ object OmrScannerEngine {
         }
 
         val avgSeparation = if (evaluations.isNotEmpty()) separationAccum / evaluations.size else 0f
+        val sepConfidence = ((avgSeparation / 0.22f) * 0.75f + 0.25f).coerceIn(0f, 1f)
         val ambiguityPenalty = (ambiguousQuestions.size.toFloat() / spec.questionCount.toFloat()) * 0.45f
-        val confidence = ((avgSeparation / 0.28f) * 0.85f + 0.15f - ambiguityPenalty)
+        val confidence = (quadMatch.quality * 0.35f + sepConfidence * 0.65f - ambiguityPenalty)
             .coerceIn(0.15f, 0.99f)
 
         val finalAnswers = (1..spec.questionCount).associateWith { q ->
@@ -354,6 +456,43 @@ object OmrScannerEngine {
         )
     }
 
+    private fun hasSufficientSheetContrast(lum: FloatArray, w: Int, h: Int): Boolean {
+        val hist = IntArray(256)
+        val step = if (w * h > 160_000) 2 else 1
+        var total = 0
+        var y = 0
+        while (y < h) {
+            val rowOff = y * w
+            var x = 0
+            while (x < w) {
+                val v = lum[rowOff + x].roundToInt().coerceIn(0, 255)
+                hist[v]++
+                total++
+                x += step
+            }
+            y += step
+        }
+        if (total == 0) return false
+        val p5Target = (total * 0.05).toInt()
+        val p95Target = (total * 0.95).toInt()
+        var acc = 0
+        var p5 = 0
+        var p95 = 255
+        var foundP5 = false
+        for (i in 0 until 256) {
+            acc += hist[i]
+            if (!foundP5 && acc >= p5Target) {
+                p5 = i
+                foundP5 = true
+            }
+            if (acc >= p95Target) {
+                p95 = i
+                break
+            }
+        }
+        return p95 >= 75 && (p95 - p5) >= 38
+    }
+
     private fun rectSum(integral: DoubleArray, w: Int, x0: Int, y0: Int, x1: Int, y1: Int): Double {
         val br = integral[y1 * w + x1]
         val top = if (y0 > 0) integral[(y0 - 1) * w + x1] else 0.0
@@ -369,11 +508,22 @@ object OmrScannerEngine {
         val score: Float
     )
 
-    private fun detectFiducialCandidates(bin: ByteArray, w: Int, h: Int): List<MarkerCandidate> {
+    private data class QuadMatch(
+        val corners: SheetCorners,
+        val homography: DoubleArray,
+        val quality: Float
+    )
+
+    private fun detectFiducialCandidates(
+        lum: FloatArray,
+        bin: ByteArray,
+        w: Int,
+        h: Int
+    ): List<MarkerCandidate> {
         val visited = BooleanArray(w * h)
         val queue = IntArray(w * h)
         val minDim = min(w, h).toFloat()
-        val minSize = (minDim * 0.010f).roundToInt().coerceAtLeast(5)
+        val minSize = (minDim * 0.011f).roundToInt().coerceAtLeast(6)
         val maxSize = (minDim * 0.18f).roundToInt().coerceAtLeast(24)
 
         val candidates = ArrayList<MarkerCandidate>(24)
@@ -448,24 +598,51 @@ object OmrScannerEngine {
                 val bboxArea = (bw * bh).toFloat()
                 val fillRatio = count / bboxArea
                 // Concentric outer ring occupies ~64% of bbox area (1 - 0.6^2 = 0.64)
-                if (fillRatio < 0.30f || fillRatio > 0.92f) continue
+                if (fillRatio < 0.30f || fillRatio > 0.90f) continue
 
                 val cx = (minX + maxX) * 0.5f
                 val cy = (minY + maxY) * 0.5f
+                val estSize = sqrt(count.toFloat() / 0.64f).coerceIn(min(bw, bh) * 0.72f, max(bw, bh).toFloat())
 
-                val concentricScore = scoreConcentricMarker(bin, w, h, cx, cy, bw.toFloat(), bh.toFloat())
-                if (concentricScore >= 0.58f) {
+                val concentricScore = scoreConcentricMarker(lum, bin, w, h, cx, cy, estSize, estSize)
+                if (concentricScore >= 0.64f) {
+                    // Refine center using inner core centroid (shielded by white ring)
+                    val coreHalf = (estSize * 0.18f).roundToInt().coerceAtLeast(1)
+                    var coreSumX = 0f
+                    var coreSumY = 0f
+                    var coreN = 0
+                    val cMinX = (cx.roundToInt() - coreHalf).coerceIn(0, w - 1)
+                    val cMaxX = (cx.roundToInt() + coreHalf).coerceIn(0, w - 1)
+                    val cMinY = (cy.roundToInt() - coreHalf).coerceIn(0, h - 1)
+                    val cMaxY = (cy.roundToInt() + coreHalf).coerceIn(0, h - 1)
+                    for (py in cMinY..cMaxY) {
+                        val pOff = py * w
+                        for (px in cMinX..cMaxX) {
+                            if (bin[pOff + px].toInt() == 1) {
+                                coreSumX += px
+                                coreSumY += py
+                                coreN++
+                            }
+                        }
+                    }
                     val refinedCx = sumX.toFloat() / count.toFloat()
                     val refinedCy = sumY.toFloat() / count.toFloat()
-                    // Blend bbox center and outer-ring centroid for perspective stability
-                    val finalCx = (cx * 0.65f + refinedCx * 0.35f)
-                    val finalCy = (cy * 0.65f + refinedCy * 0.35f)
+                    val finalCx = if (coreN >= 2) {
+                        (coreSumX / coreN) * 0.50f + cx * 0.30f + refinedCx * 0.20f
+                    } else {
+                        cx * 0.65f + refinedCx * 0.35f
+                    }
+                    val finalCy = if (coreN >= 2) {
+                        (coreSumY / coreN) * 0.50f + cy * 0.30f + refinedCy * 0.20f
+                    } else {
+                        cy * 0.65f + refinedCy * 0.35f
+                    }
                     val sizeScore = 1f - abs(aspect - 1f) * 0.5f
                     candidates.add(
                         MarkerCandidate(
                             cx = finalCx,
                             cy = finalCy,
-                            size = (bw + bh) * 0.5f,
+                            size = estSize,
                             score = concentricScore * 0.8f + sizeScore * 0.2f
                         )
                     )
@@ -476,6 +653,7 @@ object OmrScannerEngine {
     }
 
     private fun scoreConcentricMarker(
+        lum: FloatArray,
         bin: ByteArray,
         w: Int,
         h: Int,
@@ -486,19 +664,23 @@ object OmrScannerEngine {
     ): Float {
         // Sample 3 concentric shells:
         // Core (r <= 0.11): expect DARK (1)
-        // White ring (r in 0.21..0.27): expect LIGHT (0)
+        // White ring (r in 0.20..0.27): expect LIGHT (0) & bright luminance
         // Outer black ring (r in 0.37..0.46): expect DARK (1)
         var coreDark = 0
         var coreTotal = 0
+        var coreLumSum = 0f
         for (dy in -1..1) {
             for (dx in -1..1) {
                 val px = (cx + dx * bw * 0.055f).roundToInt().coerceIn(0, w - 1)
                 val py = (cy + dy * bh * 0.055f).roundToInt().coerceIn(0, h - 1)
+                val idx = py * w + px
                 coreTotal++
-                if (bin[py * w + px].toInt() == 1) coreDark++
+                coreLumSum += lum[idx]
+                if (bin[idx].toInt() == 1) coreDark++
             }
         }
         val coreScore = coreDark.toFloat() / coreTotal
+        val meanCoreLum = coreLumSum / coreTotal
 
         val dirs = arrayOf(
             -1f to 0f, 1f to 0f, 0f to -1f, 0f to 1f,
@@ -506,35 +688,50 @@ object OmrScannerEngine {
         )
 
         var whiteRingLight = 0
+        var whiteLumSum = 0f
         var outerRingDark = 0
+        var outerLumSum = 0f
         for ((dx, dy) in dirs) {
-            // White ring at ~0.235 of bbox
+            // White ring at ~0.235 of marker size
             val wx = (cx + dx * bw * 0.235f).roundToInt().coerceIn(0, w - 1)
             val wy = (cy + dy * bh * 0.235f).roundToInt().coerceIn(0, h - 1)
-            if (bin[wy * w + wx].toInt() == 0) whiteRingLight++
+            val wIdx = wy * w + wx
+            whiteLumSum += lum[wIdx]
+            if (bin[wIdx].toInt() == 0) whiteRingLight++
 
-            // Outer black ring at ~0.415 of bbox
+            // Outer black ring at ~0.415 of marker size
             val ox = (cx + dx * bw * 0.415f).roundToInt().coerceIn(0, w - 1)
             val oy = (cy + dy * bh * 0.415f).roundToInt().coerceIn(0, h - 1)
-            if (bin[oy * w + ox].toInt() == 1) outerRingDark++
+            val oIdx = oy * w + ox
+            outerLumSum += lum[oIdx]
+            if (bin[oIdx].toInt() == 1) outerRingDark++
         }
 
         val whiteScore = whiteRingLight / 8f
         val outerScore = outerRingDark / 8f
+        val meanWhiteLum = whiteLumSum / 8f
+        val meanOuterLum = outerLumSum / 8f
 
-        // Require all 3 shells to be meaningfully present
-        if (coreScore < 0.50f || whiteScore < 0.50f || outerScore < 0.50f) return 0f
-        return (coreScore * 0.30f + whiteScore * 0.35f + outerScore * 0.35f)
+        // Require all 3 shells to be cleanly separated in both binary map and actual luminance
+        if (coreScore < 0.62f || whiteScore < 0.62f || outerScore < 0.62f) return 0f
+        if (meanWhiteLum < 82f) return 0f
+        if ((meanWhiteLum - meanCoreLum) < 32f || (meanWhiteLum - meanOuterLum) < 28f) return 0f
+
+        val contrastBonus = (((meanWhiteLum - max(meanCoreLum, meanOuterLum)) - 28f) / 120f).coerceIn(0f, 1f)
+        return (coreScore * 0.25f + whiteScore * 0.30f + outerScore * 0.30f + contrastBonus * 0.15f)
     }
 
     private fun selectBestFiducialQuad(
         candidates: List<MarkerCandidate>,
+        lum: FloatArray,
         w: Int,
-        h: Int
-    ): SheetCorners? {
+        h: Int,
+        spec: SheetSpec
+    ): QuadMatch? {
         if (candidates.size < 4) return null
         val frameArea = (w * h).toFloat()
-        var bestQuad: SheetCorners? = null
+        val expectedAspect = spec.frameAspect.coerceIn(0.28f, 1.95f)
+        var bestMatch: QuadMatch? = null
         var bestScore = Float.NEGATIVE_INFINITY
 
         val n = candidates.size
@@ -558,54 +755,100 @@ object OmrScannerEngine {
                         if (!isConvexQuad(pTL, pTR, pBR, pBL)) continue
 
                         val area = quadArea(pTL, pTR, pBR, pBL)
-                        if (area < frameArea * 0.025f) continue
+                        if (area < frameArea * 0.030f) continue
 
                         val topLen = dist(pTL, pTR)
                         val botLen = dist(pBL, pBR)
                         val leftLen = dist(pTL, pBL)
                         val rightLen = dist(pTR, pBR)
-                        if (min(min(topLen, botLen), min(leftLen, rightLen)) < min(w, h) * 0.10f) continue
+                        if (min(min(topLen, botLen), min(leftLen, rightLen)) < min(w, h) * 0.11f) continue
 
                         val hRatio = min(topLen, botLen) / max(topLen, botLen)
                         val vRatio = min(leftLen, rightLen) / max(leftLen, rightLen)
-                        if (hRatio < 0.55f || vRatio < 0.55f) continue
+                        if (hRatio < 0.56f || vRatio < 0.56f) continue
 
-                        // Compact 8-9cm OMR strips range from ~0.35 (tall 60Q) to ~1.65 (short 5Q)
                         val avgW = (topLen + botLen) * 0.5f
                         val avgH = (leftLen + rightLen) * 0.5f
                         val sheetAspect = avgW / avgH
-                        if (sheetAspect < 0.28f || sheetAspect > 1.85f) continue
+                        if (sheetAspect < 0.25f || sheetAspect > 1.95f) continue
 
-                        // Require concentric markers with strong quality and diagonal consistency
-                        if (tl.score < 0.60f || tr.score < 0.60f || bl.score < 0.60f || br.score < 0.60f) continue
+                        val aspectMismatch = max(sheetAspect / expectedAspect, expectedAspect / sheetAspect)
+                        if (aspectMismatch > 1.75f) continue
+
+                        if (tl.score < 0.64f || tr.score < 0.64f || bl.score < 0.64f || br.score < 0.64f) continue
                         val diag1 = dist(pTL, pBR)
                         val diag2 = dist(pTR, pBL)
                         if (diag1 < 1f || diag2 < 1f) continue
                         val diagRatio = min(diag1, diag2) / max(diag1, diag2)
-                        if (diagRatio < 0.58f) continue
+                        if (diagRatio < 0.60f) continue
 
                         val sizeConsistency = min(min(tl.size, tr.size), min(bl.size, br.size)) /
                             max(max(tl.size, tr.size), max(bl.size, br.size))
                         if (sizeConsistency < 0.48f) continue
 
+                        val homography = solveHomography(
+                            src = arrayOf(
+                                Point2f(0f, 0f),
+                                Point2f(1f, 0f),
+                                Point2f(0f, 1f),
+                                Point2f(1f, 1f)
+                            ),
+                            dst = arrayOf(pTL, pTR, pBL, pBR)
+                        ) ?: continue
+
+                        // Verify the quad interior actually contains bright paper (rejects dark screens)
+                        if (!hasLightPaperInterior(lum, w, h, homography)) continue
+
                         val markerQuality = (tl.score + tr.score + bl.score + br.score) / 4f
+                        val aspectScore = (1f - (aspectMismatch - 1f) * 0.6f).coerceIn(0f, 1f)
+                        val geomQuality = ((hRatio + vRatio + diagRatio + aspectScore) / 4f).coerceIn(0f, 1f)
                         val areaBonus = (area / frameArea).coerceIn(0f, 1f)
-                        val totalScore = markerQuality * 2.0f + hRatio * 0.5f + vRatio * 0.5f + diagRatio * 0.4f + areaBonus * 0.6f
+                        val totalScore = markerQuality * 2.0f + geomQuality * 1.6f + areaBonus * 0.5f
 
                         if (totalScore > bestScore) {
                             bestScore = totalScore
-                            bestQuad = SheetCorners(
-                                topLeft = pTL,
-                                topRight = pTR,
-                                bottomLeft = pBL,
-                                bottomRight = pBR
+                            bestMatch = QuadMatch(
+                                corners = SheetCorners(
+                                    topLeft = pTL,
+                                    topRight = pTR,
+                                    bottomLeft = pBL,
+                                    bottomRight = pBR
+                                ),
+                                homography = homography,
+                                quality = (markerQuality * 0.60f + geomQuality * 0.40f).coerceIn(0f, 1f)
                             )
                         }
                     }
                 }
             }
         }
-        return bestQuad
+        return bestMatch
+    }
+
+    private fun hasLightPaperInterior(
+        lum: FloatArray,
+        w: Int,
+        h: Int,
+        homography: DoubleArray
+    ): Boolean {
+        val grid = floatArrayOf(0.16f, 0.33f, 0.50f, 0.67f, 0.84f)
+        val samples = FloatArray(25)
+        var idx = 0
+        var brightCount = 0
+        for (v in grid) {
+            for (u in grid) {
+                val pt = applyHomography(homography, u, v)
+                val px = pt.x.roundToInt()
+                val py = pt.y.roundToInt()
+                if (px !in 0 until w || py !in 0 until h) return false
+                val l = lum[py * w + px]
+                samples[idx++] = l
+                if (l >= 80f) brightCount++
+            }
+        }
+        samples.sort()
+        val p75 = samples[18]
+        return brightCount >= 14 && p75 >= 95f
     }
 
     private fun isConvexQuad(p0: Point2f, p1: Point2f, p2: Point2f, p3: Point2f): Boolean {
@@ -714,16 +957,15 @@ object OmrScannerEngine {
 
     private fun sampleBubble(
         lum: FloatArray,
-        bin: ByteArray,
         w: Int,
         h: Int,
         cx: Float,
         cy: Float,
         radiusPx: Float
     ): CoreAnnulusStats {
-        val innerR = (radiusPx * 0.66f).coerceAtLeast(2f)
-        val outerInnerR = radiusPx * 1.18f
-        val outerOuterR = radiusPx * 1.54f
+        val innerR = (radiusPx * 0.74f).coerceAtLeast(2f)
+        val outerInnerR = radiusPx * 1.15f
+        val outerOuterR = radiusPx * 1.48f
 
         val minX = (cx - outerOuterR).roundToInt().coerceIn(0, w - 1)
         val maxX = (cx + outerOuterR).roundToInt().coerceIn(0, w - 1)
@@ -734,12 +976,12 @@ object OmrScannerEngine {
         val outerMin2 = outerInnerR * outerInnerR
         val outerMax2 = outerOuterR * outerOuterR
 
+        val maxArea = ((maxX - minX + 1) * (maxY - minY + 1)).coerceAtLeast(1)
+        val innerLums = FloatArray(maxArea)
+        val outerLums = FloatArray(maxArea)
         var innerCount = 0
-        var innerDarkCount = 0
         var innerLumSum = 0f
-
         var outerCount = 0
-        var outerLumSum = 0f
 
         for (py in minY..maxY) {
             val dy = py - cy
@@ -748,25 +990,47 @@ object OmrScannerEngine {
             for (px in minX..maxX) {
                 val dx = px - cx
                 val d2 = dx * dx + dy2
-                val idx = rowOff + px
+                val v = lum[rowOff + px]
                 if (d2 <= innerR2) {
-                    innerCount++
-                    innerLumSum += lum[idx]
-                    if (bin[idx].toInt() == 1) innerDarkCount++
+                    innerLums[innerCount++] = v
+                    innerLumSum += v
                 } else if (d2 in outerMin2..outerMax2) {
-                    outerCount++
-                    outerLumSum += lum[idx]
+                    outerLums[outerCount++] = v
                 }
             }
         }
 
-        val darkRatio = if (innerCount > 0) innerDarkCount.toFloat() / innerCount else 0f
-        val meanCoreLum = if (innerCount > 0) innerLumSum / innerCount else 255f
-        val meanPaperLum = if (outerCount > 0) outerLumSum / outerCount else 235f
-        val contrastDelta = (meanPaperLum - meanCoreLum).coerceAtLeast(0f)
-        val normContrast = (contrastDelta / 145f).coerceIn(0f, 1f)
+        val paperLum = if (outerCount > 0) {
+            outerLums.sort(0, outerCount)
+            outerLums[(outerCount * 0.70f).toInt().coerceIn(0, outerCount - 1)]
+        } else {
+            235f
+        }
 
-        val fillScore = (darkRatio * 0.62f + normContrast * 0.38f).coerceIn(0f, 1f)
+        if (innerCount == 0) {
+            return CoreAnnulusStats(fillScore = 0f, contrastDelta = 0f)
+        }
+
+        var relDarkCount = 0
+        val darkCutoff = paperLum * 0.78f
+        for (i in 0 until innerCount) {
+            val v = innerLums[i]
+            if (v < darkCutoff && (paperLum - v) >= 16f) {
+                relDarkCount++
+            }
+        }
+
+        innerLums.sort(0, innerCount)
+        val medianCoreLum = innerLums[innerCount / 2]
+        val meanCoreLum = innerLumSum / innerCount
+
+        val relDarkRatio = relDarkCount.toFloat() / innerCount
+        val paperDenom = paperLum.coerceAtLeast(1f)
+        val meanDropRatio = ((paperLum - meanCoreLum) / paperDenom).coerceIn(0f, 1f)
+        val medianDropRatio = ((paperLum - medianCoreLum) / paperDenom).coerceIn(0f, 1f)
+        val contrastDelta = (paperLum - meanCoreLum).coerceAtLeast(0f)
+
+        val fillScore = (relDarkRatio * 0.45f + medianDropRatio * 0.32f + meanDropRatio * 0.23f).coerceIn(0f, 1f)
         return CoreAnnulusStats(fillScore = fillScore, contrastDelta = contrastDelta)
     }
 }
@@ -785,16 +1049,14 @@ data class StabilityUpdate(
  */
 class OmrStabilityTracker(
     val requiredFrames: Int = 3,
-    private val maxCornerShiftRatio: Float = 0.022f,
+    private val maxCornerShiftRatio: Float = 0.025f,
     private val minConfidence: Float = 0.70f
 ) {
     private var prevCorners: SheetCorners? = null
-    private var prevAnswersSig: String? = null
     private var stableCount: Int = 0
 
     fun reset() {
         prevCorners = null
-        prevAnswersSig = null
         stableCount = 0
     }
 
@@ -811,10 +1073,6 @@ class OmrStabilityTracker(
             )
         }
 
-        val sig = output.detectedAnswers.entries
-            .sortedBy { it.key }
-            .joinToString(";") { "${it.key}:${it.value.joinToString("")}" }
-
         val minDim = min(output.imageWidth, output.imageHeight).coerceAtLeast(1).toFloat()
         val previous = prevCorners
         val withinCornerJitter = if (previous != null) {
@@ -829,10 +1087,8 @@ class OmrStabilityTracker(
             false
         }
 
-        val isSteady = previous != null && withinCornerJitter && sig == prevAnswersSig
-        stableCount = if (isSteady) stableCount + 1 else 1
+        stableCount = if (withinCornerJitter) stableCount + 1 else 1
         prevCorners = corners
-        prevAnswersSig = sig
 
         val ready = stableCount >= requiredFrames
         if (ready) {
@@ -843,7 +1099,7 @@ class OmrStabilityTracker(
             stableFrames = if (ready) requiredFrames else stableCount,
             requiredFrames = requiredFrames,
             hasFourCorners = true,
-            isSteady = isSteady || stableCount == 1
+            isSteady = withinCornerJitter || stableCount == 1
         )
     }
 }
