@@ -553,7 +553,9 @@ object JsonMapCodec {
         }.getOrDefault(emptyMap())
     }
 
-    fun encodeOmrFieldConfig(cfg: OmrFieldConfig): String = JSONObject().apply {
+    fun encodeOmrFieldConfig(cfg: OmrFieldConfig): String = encodeOmrFieldConfigObj(cfg).toString()
+
+    fun encodeOmrFieldConfigObj(cfg: OmrFieldConfig): JSONObject = JSONObject().apply {
         put("showTitle", cfg.showTitle)
         put("showSchoolName", cfg.showSchoolName)
         put("showCode", cfg.showCode)
@@ -563,6 +565,7 @@ object JsonMapCodec {
         put("showStudentName", cfg.showStudentName)
         put("showStudentId", cfg.showStudentId)
         put("showScoreBox", cfg.showScoreBox)
+        put("showCurriculum", cfg.showCurriculum)
         put("showColumnHeaders", cfg.showColumnHeaders)
         put("showQuestionNumbers", cfg.showQuestionNumbers)
         put("showBubbleLetters", cfg.showBubbleLetters)
@@ -570,7 +573,7 @@ object JsonMapCodec {
         put("customNameLabel", cfg.customNameLabel.trim().take(24))
         put("customIdLabel", cfg.customIdLabel.trim().take(24))
         put("customScoreLabel", cfg.customScoreLabel.trim().take(24))
-    }.toString()
+    }
 
     fun decodeOmrFieldConfig(
         json: String,
@@ -591,26 +594,103 @@ object JsonMapCodec {
         )
         if (json.isBlank() || json.trim() == "{}") return fallback
         return runCatching {
-            val obj = JSONObject(json)
-            if (obj.length() == 0) return fallback
-            OmrFieldConfig(
-                showTitle = obj.optBoolean("showTitle", fallback.showTitle),
-                showSchoolName = obj.optBoolean("showSchoolName", fallback.showSchoolName),
-                showCode = obj.optBoolean("showCode", fallback.showCode),
-                showSubject = obj.optBoolean("showSubject", fallback.showSubject),
-                showExamTime = obj.optBoolean("showExamTime", fallback.showExamTime),
-                showQuestionSummary = obj.optBoolean("showQuestionSummary", fallback.showQuestionSummary),
-                showStudentName = obj.optBoolean("showStudentName", fallback.showStudentName),
-                showStudentId = obj.optBoolean("showStudentId", fallback.showStudentId),
-                showScoreBox = obj.optBoolean("showScoreBox", false),
-                showColumnHeaders = obj.optBoolean("showColumnHeaders", true),
-                showQuestionNumbers = obj.optBoolean("showQuestionNumbers", true),
-                showBubbleLetters = obj.optBoolean("showBubbleLetters", true),
-                customTitleLabel = obj.optString("customTitleLabel", "").take(40),
-                customNameLabel = obj.optString("customNameLabel", "").take(24),
-                customIdLabel = obj.optString("customIdLabel", "").take(24),
-                customScoreLabel = obj.optString("customScoreLabel", "").take(24)
-            )
+            decodeOmrFieldConfigObj(JSONObject(json), fallback)
         }.getOrDefault(fallback)
+    }
+
+    fun decodeOmrFieldConfigObj(
+        obj: JSONObject,
+        fallback: OmrFieldConfig = OmrFieldConfig()
+    ): OmrFieldConfig {
+        if (obj.length() == 0) return fallback
+        return OmrFieldConfig(
+            showTitle = obj.optBoolean("showTitle", fallback.showTitle),
+            showSchoolName = obj.optBoolean("showSchoolName", fallback.showSchoolName),
+            showCode = obj.optBoolean("showCode", fallback.showCode),
+            showSubject = obj.optBoolean("showSubject", fallback.showSubject),
+            showExamTime = obj.optBoolean("showExamTime", fallback.showExamTime),
+            showQuestionSummary = obj.optBoolean("showQuestionSummary", fallback.showQuestionSummary),
+            showStudentName = obj.optBoolean("showStudentName", fallback.showStudentName),
+            showStudentId = obj.optBoolean("showStudentId", fallback.showStudentId),
+            showScoreBox = obj.optBoolean("showScoreBox", false),
+            showCurriculum = obj.optBoolean("showCurriculum", false),
+            showColumnHeaders = obj.optBoolean("showColumnHeaders", true),
+            showQuestionNumbers = obj.optBoolean("showQuestionNumbers", true),
+            showBubbleLetters = obj.optBoolean("showBubbleLetters", true),
+            customTitleLabel = obj.optString("customTitleLabel", "").take(40),
+            customNameLabel = obj.optString("customNameLabel", "").take(24),
+            customIdLabel = obj.optString("customIdLabel", "").take(24),
+            customScoreLabel = obj.optString("customScoreLabel", "").take(24)
+        )
+    }
+
+    fun encodeExamLayoutTemplateObj(t: com.example.data.model.ExamLayoutTemplate): JSONObject = JSONObject().apply {
+        put("id", t.id)
+        put("name", t.name.trim().take(60))
+        put("examPageCount", t.examPageCount.coerceIn(0, 12))
+        put("examColumnCount", t.examColumnCount.coerceIn(1, 3))
+        put("omrWidthCm", t.omrWidthCm.coerceIn(8.0f, 9.5f).toDouble())
+        put("omrPlacement", com.example.data.model.OmrBoxPlacement.fromRaw(t.omrPlacement).name)
+        val pObj = JSONObject()
+        QuizTemplate.sanitizeLabelPlacements(t.labelPlacements).forEach { (id, z) -> pObj.put(id.name, z.name) }
+        put("labelPlacements", pObj)
+        put("omrFieldConfig", encodeOmrFieldConfigObj(t.omrFieldConfig))
+        put("updatedAtMillis", t.updatedAtMillis)
+    }
+
+    fun decodeExamLayoutTemplateObj(obj: JSONObject): com.example.data.model.ExamLayoutTemplate {
+        val pObj = obj.optJSONObject("labelPlacements")
+        val pMap = linkedMapOf<ExamLabelId, ExamLabelZone>()
+        if (pObj != null) {
+            val keys = pObj.keys()
+            while (keys.hasNext()) {
+                val rk = keys.next()
+                val lid = ExamLabelId.fromRaw(rk) ?: continue
+                val z = ExamLabelZone.fromRaw(pObj.optString(rk)) ?: continue
+                pMap[lid] = z
+            }
+        }
+        val placements = if (pMap.isNotEmpty()) {
+            QuizTemplate.sanitizeLabelPlacements(pMap)
+        } else {
+            com.example.data.model.defaultExamLabelPlacements()
+        }
+        val cfgObj = obj.optJSONObject("omrFieldConfig")
+        val cfg = if (cfgObj != null) decodeOmrFieldConfigObj(cfgObj) else OmrFieldConfig()
+        return com.example.data.model.ExamLayoutTemplate(
+            id = obj.optString("id", ""),
+            name = obj.optString("name", "").trim().take(60),
+            examPageCount = obj.optInt("examPageCount", 0).coerceIn(0, 12),
+            examColumnCount = obj.optInt("examColumnCount", 1).coerceIn(1, 3),
+            omrWidthCm = obj.optDouble("omrWidthCm", 8.5).toFloat().coerceIn(8.0f, 9.5f),
+            omrPlacement = com.example.data.model.OmrBoxPlacement.fromRaw(obj.optString("omrPlacement")).name,
+            labelPlacements = placements,
+            omrFieldConfig = cfg,
+            updatedAtMillis = obj.optLong("updatedAtMillis", System.currentTimeMillis())
+        )
+    }
+
+    fun encodeExamLayoutTemplate(t: com.example.data.model.ExamLayoutTemplate): String =
+        encodeExamLayoutTemplateObj(t).toString()
+
+    fun decodeExamLayoutTemplate(json: String?): com.example.data.model.ExamLayoutTemplate? {
+        if (json.isNullOrBlank() || json.trim() == "{}") return null
+        return runCatching { decodeExamLayoutTemplateObj(JSONObject(json)) }.getOrNull()
+    }
+
+    fun encodeExamLayoutTemplateList(list: List<com.example.data.model.ExamLayoutTemplate>): String {
+        val arr = JSONArray()
+        list.forEach { arr.put(encodeExamLayoutTemplateObj(it)) }
+        return arr.toString()
+    }
+
+    fun decodeExamLayoutTemplateList(json: String?): List<com.example.data.model.ExamLayoutTemplate> {
+        if (json.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(json)
+            (0 until arr.length()).mapNotNull { idx ->
+                arr.optJSONObject(idx)?.let { decodeExamLayoutTemplateObj(it) }
+            }
+        }.getOrDefault(emptyList())
     }
 }

@@ -31,9 +31,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
@@ -85,6 +87,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.AppThemeMode
 import com.example.data.model.ArabicNumeralStyle
 import com.example.data.model.CustomQuestionType
+import com.example.data.model.ExamLayoutTemplate
+import com.example.data.model.OmrBoxPlacement
 import com.example.data.model.QuestionType
 import com.example.data.model.ScoringMode
 import com.example.i18n.LocalAppStrings
@@ -121,6 +125,12 @@ fun SettingsScreen(
     onAddExamTimePreset: (String) -> Unit = {},
     onRemoveExamTimePreset: (String) -> Unit = {},
     onResetExamTimePresets: () -> Unit = {},
+    defaultLayout: ExamLayoutTemplate? = null,
+    savedLayoutTemplates: List<ExamLayoutTemplate> = emptyList(),
+    onResetDefaultLayout: () -> Unit = {},
+    onSetDefaultLayoutTemplate: (ExamLayoutTemplate) -> Unit = {},
+    onDeleteLayoutTemplate: (String) -> Unit = {},
+    onApplyLayoutToAllExams: (ExamLayoutTemplate) -> Unit = {},
     onSaveCustomType: (CustomQuestionType, () -> Unit) -> Unit,
     onDeleteCustomType: (String) -> Unit,
     onStartHost: (Int, Boolean, String) -> Unit = { _, _, _ -> },
@@ -729,6 +739,189 @@ fun SettingsScreen(
                                 }
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // Saved Exam Layouts & Templates
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.testTag("settings_layout_templates_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.DashboardCustomize,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column {
+                            Text(s.settingsSavedLayoutsTitle, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = s.settingsSavedLayoutsSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    fun layoutSummary(tpl: ExamLayoutTemplate): String {
+                        val pgLabel = if (tpl.examPageCount == 0) s.examPagesAuto else s.localizedNumber(tpl.examPageCount)
+                        val placeLabel = when (tpl.omrPlacementEnum()) {
+                            OmrBoxPlacement.TOP_RIGHT -> s.omrPosTopRight
+                            OmrBoxPlacement.TOP_LEFT -> s.omrPosTopLeft
+                            OmrBoxPlacement.BOTTOM_RIGHT -> s.omrPosBottomRight
+                            OmrBoxPlacement.BOTTOM_LEFT -> s.omrPosBottomLeft
+                            OmrBoxPlacement.OFF -> s.omrPosOff
+                        }
+                        return "$pgLabel • ${s.localizedNumber(tpl.examColumnCount)} ${s.columnsLabel} • $placeLabel"
+                    }
+
+                    if (defaultLayout != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.BookmarkAdded,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = s.defaultLayoutActiveBadge,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = onResetDefaultLayout,
+                                        modifier = Modifier.testTag("settings_reset_default_layout_btn")
+                                    ) {
+                                        Text(s.resetDefaultLayoutBtn)
+                                    }
+                                }
+                                Text(
+                                    text = layoutSummary(defaultLayout),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (quizCount > 0) {
+                                    OutlinedButton(
+                                        onClick = { onApplyLayoutToAllExams(defaultLayout) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("settings_apply_default_layout_all_btn")
+                                    ) {
+                                        Text(s.applyToAllExistingBtn, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = s.defaultLayoutNoneHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (savedLayoutTemplates.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            savedLayoutTemplates.forEach { tpl ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = tpl.name,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                Text(
+                                                    text = layoutSummary(tpl),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onDeleteLayoutTemplate(tpl.id) },
+                                                modifier = Modifier.testTag("settings_delete_layout_${tpl.id}")
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.DeleteOutline,
+                                                    contentDescription = s.deleteTemplateDesc,
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                            }
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            FilledTonalButton(
+                                                onClick = { onSetDefaultLayoutTemplate(tpl) },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier.testTag("settings_set_default_layout_${tpl.id}")
+                                            ) {
+                                                Text(s.setAsDefaultBtn, style = MaterialTheme.typography.labelSmall)
+                                            }
+                                            if (quizCount > 0) {
+                                                OutlinedButton(
+                                                    onClick = { onApplyLayoutToAllExams(tpl) },
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    modifier = Modifier.testTag("settings_apply_all_layout_${tpl.id}")
+                                                ) {
+                                                    Text(s.applyToAllExistingBtn, style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = s.noSavedTemplatesHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }

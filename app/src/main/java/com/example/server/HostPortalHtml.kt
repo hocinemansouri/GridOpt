@@ -261,8 +261,22 @@ internal object HostPortalHtml {
           <div class="row-wrap">
             <button class="btn btn-sm" onclick="applyLabelPreset(false)" id="tLtrPreset">LTR Default</button>
             <button class="btn btn-sm" onclick="applyLabelPreset(true)" id="tRtlPreset">RTL Arabic</button>
-            <button class="btn btn-primary btn-sm" onclick="saveCurrentExam()" id="tSaveLayoutBtn">Save Layout</button>
+            <button class="btn btn-sm" onclick="saveAsLayoutTemplatePrompt()" id="btnSaveLayoutTpl">+ Save as Template</button>
+            <button class="btn btn-sm" onclick="applyCurrentLayoutToAllExams()" id="btnApplyLayoutAll">Apply to All Exams</button>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:600">
+              <input type="checkbox" id="chkSaveLayoutDefault" checked style="width:auto" />
+              <span id="lblSaveLayoutDefault">Save as default for upcoming exams</span>
+            </label>
+            <button class="btn btn-primary btn-sm" onclick="saveLayoutAndDefault()" id="tSaveLayoutBtn">Save Layout</button>
           </div>
+        </div>
+
+        <div class="subcard" id="savedLayoutTemplatesBar" style="display:grid;gap:8px">
+          <div class="between">
+            <span style="font-size:12px;font-weight:700;color:var(--muted)" id="tSavedTplLbl">Saved Reusable Layout Templates</span>
+            <button type="button" class="btn btn-sm hidden" id="btnResetDefaultLayout" onclick="clearDefaultLayout()">Reset Default</button>
+          </div>
+          <div class="row-wrap" id="savedLayoutTemplatesRow"></div>
         </div>
 
         <div class="grid-4">
@@ -281,11 +295,12 @@ internal object HostPortalHtml {
               <option value="3">3 Cols</option>
             </select>
           </label>
-          <label class="field"><span id="lblOmrW">OMR Box Width (8-9 cm)</span>
+          <label class="field"><span id="lblOmrW">OMR Box Width (8-9.5 cm)</span>
             <select id="lOmrWidth" onchange="onLayoutChanged()">
               <option value="8.0">8.0 cm</option>
               <option value="8.5">8.5 cm</option>
               <option value="9.0">9.0 cm</option>
+              <option value="9.5">9.5 cm</option>
             </select>
           </label>
           <label class="field"><span id="lblOmrPos">OMR Box on Page 1</span>
@@ -297,6 +312,40 @@ internal object HostPortalHtml {
               <option value="OFF">Off</option>
             </select>
           </label>
+        </div>
+
+        <div class="subcard" style="display:grid;gap:10px">
+          <div class="between">
+            <div>
+              <strong style="font-size:14px" id="tOmrFieldsTitle">Customize OMR Fields & Labels</strong>
+              <div id="tOmrFieldsSub" style="font-size:12px;color:var(--muted)">Show or hide school name, subject, duration, student fields, headers, or bubble letters inside the OMR box.</div>
+            </div>
+            <div class="row-wrap">
+              <button type="button" class="btn btn-sm" onclick="applyOmrPreset(true)" id="btnOmrAll">Show All</button>
+              <button type="button" class="btn btn-sm" onclick="applyOmrPreset(false)" id="btnOmrMin">Minimal (Grid Only)</button>
+            </div>
+          </div>
+          <div class="row-wrap" style="gap:10px 14px">
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px"><input type="checkbox" id="omrShowSchool" onchange="onOmrFieldChanged()" style="width:auto" /><span id="lblOmrSchool">School Name</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px"><input type="checkbox" id="omrShowTitle" onchange="onOmrFieldChanged()" style="width:auto" /><span id="lblOmrTitle">Exam Title</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px"><input type="checkbox" id="omrShowCode" onchange="onOmrFieldChanged()" style="width:auto" /><span id="lblOmrCode">Template Code</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px"><input type="checkbox" id="omrShowSubject" onchange="onOmrFieldChanged()" style="width:auto" /><span id="lblOmrSubject">Subject</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px"><input type="checkbox" id="omrShowCurriculum" onchange="onOmrFieldChanged()" style="width:auto" /><span id="lblOmrCurriculum">Curriculum</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px"><input type="checkbox" id="omrShowTime" onchange="onOmrFieldChanged()" style="width:auto" /><span id="lblOmrTime">Duration</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px"><input type="checkbox" id="omrShowSummary" onchange="onOmrFieldChanged()" style="width:auto" /><span id="lblOmrSummary">Q Count & Options</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px"><input type="checkbox" id="omrShowStudentName" onchange="onOmrFieldChanged()" style="width:auto" /><span id="lblOmrStuName">Student Name Line</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px"><input type="checkbox" id="omrShowStudentId" onchange="onOmrFieldChanged()" style="width:auto" /><span id="lblOmrStuId">Student ID Line</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px"><input type="checkbox" id="omrShowScoreBox" onchange="onOmrFieldChanged()" style="width:auto" /><span id="lblOmrScore">Score Box</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px"><input type="checkbox" id="omrShowColHeaders" onchange="onOmrFieldChanged()" style="width:auto" /><span id="lblOmrColHdr">Column Headers</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px"><input type="checkbox" id="omrShowQNums" onchange="onOmrFieldChanged()" style="width:auto" /><span id="lblOmrQNums">Question Numbers</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px"><input type="checkbox" id="omrShowBubbleLetters" onchange="onOmrFieldChanged()" style="width:auto" /><span id="lblOmrLetters">Bubble Letters</span></label>
+          </div>
+          <div class="grid-4">
+            <label class="field"><span id="lblOmrCustomTitle">Custom OMR Title</span><input id="omrCustomTitle" maxlength="40" oninput="onOmrFieldChanged()" placeholder="Optional override" /></label>
+            <label class="field"><span id="lblOmrCustomName">Name Label</span><input id="omrCustomName" maxlength="24" oninput="onOmrFieldChanged()" placeholder="Name / الاسم" /></label>
+            <label class="field"><span id="lblOmrCustomId">ID Label</span><input id="omrCustomId" maxlength="24" oninput="onOmrFieldChanged()" placeholder="ID / الرقم" /></label>
+            <label class="field"><span id="lblOmrCustomScore">Score Label</span><input id="omrCustomScore" maxlength="24" oninput="onOmrFieldChanged()" placeholder="Score / الدرجة" /></label>
+          </div>
         </div>
 
         <div class="subcard" style="display:grid;gap:10px">
@@ -506,6 +555,17 @@ internal object HostPortalHtml {
         },
         types:{
           SINGLE_CHOICE:'Single', MULTI_CHOICE_3:'Multi (3)', MULTI_CHOICE:'Multi (4)', YES_NO:'Yes / No', TEXT_ANSWER:'Text'
+        },
+        omrFields:{
+          title:'Customize OMR Fields & Labels',
+          sub:'Show or hide school name, subject, duration, student fields, headers, or bubble letters inside the OMR box.',
+          all:'Show All', min:'Minimal (Grid Only)',
+          school:'School Name', examTitle:'Exam Title', code:'Template Code', subject:'Subject', curriculum:'Curriculum',
+          time:'Duration', summary:'Q Count & Options', stuName:'Student Name Line', stuId:'Student ID Line',
+          score:'Score Box', colHdr:'Column Headers', qNums:'Question Numbers', letters:'Bubble Letters',
+          cTitle:'Custom OMR Title', cName:'Name Label', cId:'ID Label', cScore:'Score Label',
+          saveTpl:'+ Save as Template', applyAll:'Apply to All Exams', saveDef:'Save as default for upcoming exams',
+          savedTpls:'Saved Reusable Layout Templates', resetDef:'Reset Default', defBadge:'Active Default'
         }
       },
       ar: {
@@ -526,6 +586,17 @@ internal object HostPortalHtml {
         },
         types:{
           SINGLE_CHOICE:'اختيار', MULTI_CHOICE_3:'متعدد (3)', MULTI_CHOICE:'متعدد (4)', YES_NO:'نعم/لا', TEXT_ANSWER:'نصي'
+        },
+        omrFields:{
+          title:'تخصيص حقول وتسميات ورقة OMR',
+          sub:'أظهر أو أخفِ اسم المدرسة والمادة والوقت وأسطر الطالب والحروف داخل مربع OMR.',
+          all:'إظهار الكل', min:'مضغوط (دوائر فقط)',
+          school:'اسم المدرسة', examTitle:'عنوان الاختبار', code:'رمز النموذج', subject:'المادة', curriculum:'المنهج الدراسي',
+          time:'المدة', summary:'ملخص الأسئلة والخيارات', stuName:'سطر اسم الطالب', stuId:'سطر رقم الطالب',
+          score:'خانة الدرجة', colHdr:'رؤوس الأعمدة', qNums:'أرقام الأسئلة', letters:'الحروف داخل الدوائر',
+          cTitle:'عنوان بديل لـ OMR', cName:'تسمية الاسم', cId:'تسمية الرقم', cScore:'تسمية الدرجة',
+          saveTpl:'+ حفظ كقالب', applyAll:'تطبيق على كل الاختبارات', saveDef:'حفظ كافتراضي للاختبارات القادمة',
+          savedTpls:'قوالب التخطيط القابلة لإعادة الاستخدام', resetDef:'إعادة ضبط الافتراضي', defBadge:'افتراضي نشط'
         }
       }
     };
@@ -567,6 +638,33 @@ internal object HostPortalHtml {
       document.getElementById('tabAnalytics').textContent = cur.tabAnalytics;
       document.getElementById('tabSettings').textContent = cur.tabSettings;
       document.getElementById('dirtyBadge').textContent = cur.unsaved;
+      const of = cur.omrFields;
+      document.getElementById('tOmrFieldsTitle').textContent = of.title;
+      document.getElementById('tOmrFieldsSub').textContent = of.sub;
+      document.getElementById('btnOmrAll').textContent = of.all;
+      document.getElementById('btnOmrMin').textContent = of.min;
+      document.getElementById('lblOmrSchool').textContent = of.school;
+      document.getElementById('lblOmrTitle').textContent = of.examTitle;
+      document.getElementById('lblOmrCode').textContent = of.code;
+      document.getElementById('lblOmrSubject').textContent = of.subject;
+      document.getElementById('lblOmrCurriculum').textContent = of.curriculum;
+      document.getElementById('lblOmrTime').textContent = of.time;
+      document.getElementById('lblOmrSummary').textContent = of.summary;
+      document.getElementById('lblOmrStuName').textContent = of.stuName;
+      document.getElementById('lblOmrStuId').textContent = of.stuId;
+      document.getElementById('lblOmrScore').textContent = of.score;
+      document.getElementById('lblOmrColHdr').textContent = of.colHdr;
+      document.getElementById('lblOmrQNums').textContent = of.qNums;
+      document.getElementById('lblOmrLetters').textContent = of.letters;
+      document.getElementById('lblOmrCustomTitle').textContent = of.cTitle;
+      document.getElementById('lblOmrCustomName').textContent = of.cName;
+      document.getElementById('lblOmrCustomId').textContent = of.cId;
+      document.getElementById('lblOmrCustomScore').textContent = of.cScore;
+      document.getElementById('btnSaveLayoutTpl').textContent = of.saveTpl;
+      document.getElementById('btnApplyLayoutAll').textContent = of.applyAll;
+      document.getElementById('lblSaveLayoutDefault').textContent = of.saveDef;
+      document.getElementById('tSavedTplLbl').textContent = of.savedTpls;
+      document.getElementById('btnResetDefaultLayout').textContent = of.resetDef;
       renderAllViews();
     }
     function switchTab(tab){
@@ -602,6 +700,7 @@ internal object HostPortalHtml {
         questionTypes[String(i)] = 'MULTI_CHOICE';
         answerKey[String(i)] = ['A'];
       }
+      const defLay = hostSettings.defaultLayout || null;
       return {
         id: '',
         title: '',
@@ -620,11 +719,22 @@ internal object HostPortalHtml {
         textAnswerKeys: {},
         customTypeDefs: {},
         questionContents: {},
-        examPageCount: 0,
-        examColumnCount: 1,
-        labelPlacements: defaultPlacements(lang === 'ar'),
-        omrWidthCm: 8.5,
-        omrPlacement: 'TOP_RIGHT'
+        examPageCount: defLay ? Number(defLay.examPageCount || 0) : 0,
+        examColumnCount: defLay ? Number(defLay.examColumnCount || 1) : 1,
+        labelPlacements: defLay && defLay.labelPlacements ? cloneQuiz(defLay.labelPlacements) : defaultPlacements(lang === 'ar'),
+        omrWidthCm: defLay ? Number(defLay.omrWidthCm || 8.5) : 8.5,
+        omrPlacement: (defLay && defLay.omrPlacement) ? defLay.omrPlacement : 'TOP_RIGHT',
+        omrFieldConfig: defLay && defLay.omrFieldConfig ? cloneQuiz(defLay.omrFieldConfig) : defaultOmrFieldConfig()
+      };
+    }
+
+    function defaultOmrFieldConfig(){
+      return {
+        showTitle: true, showSchoolName: true, showCode: true,
+        showSubject: true, showCurriculum: false, showExamTime: true, showQuestionSummary: true,
+        showStudentName: true, showStudentId: true, showScoreBox: false,
+        showColumnHeaders: true, showQuestionNumbers: true, showBubbleLetters: true,
+        customTitleLabel: '', customNameLabel: '', customIdLabel: '', customScoreLabel: ''
       };
     }
 
@@ -766,7 +876,7 @@ internal object HostPortalHtml {
       document.getElementById('lPages').value = String(draft.examPageCount || 0);
       document.getElementById('lCols').value = String(draft.examColumnCount || 1);
       const wVal = Number(draft.omrWidthCm || 8.5).toFixed(1);
-      document.getElementById('lOmrWidth').value = (wVal === '8.0' || wVal === '9.0') ? wVal : '8.5';
+      document.getElementById('lOmrWidth').value = (wVal === '8.0' || wVal === '9.0' || wVal === '9.5') ? wVal : '8.5';
       document.getElementById('lOmrPos').value = draft.omrPlacement || 'TOP_RIGHT';
 
       renderBulkTypeOptions();
@@ -1049,6 +1159,172 @@ internal object HostPortalHtml {
       renderLayoutDesigner();
     }
 
+    function ensureOmrFieldCfg(){
+      if (!draft.omrFieldConfig) draft.omrFieldConfig = defaultOmrFieldConfig();
+      return draft.omrFieldConfig;
+    }
+
+    function onOmrFieldChanged(){
+      const cfg = ensureOmrFieldCfg();
+      cfg.showSchoolName = document.getElementById('omrShowSchool').checked;
+      cfg.showTitle = document.getElementById('omrShowTitle').checked;
+      cfg.showCode = document.getElementById('omrShowCode').checked;
+      cfg.showSubject = document.getElementById('omrShowSubject').checked;
+      cfg.showCurriculum = document.getElementById('omrShowCurriculum').checked;
+      cfg.showExamTime = document.getElementById('omrShowTime').checked;
+      cfg.showQuestionSummary = document.getElementById('omrShowSummary').checked;
+      cfg.showStudentName = document.getElementById('omrShowStudentName').checked;
+      cfg.showStudentId = document.getElementById('omrShowStudentId').checked;
+      cfg.showScoreBox = document.getElementById('omrShowScoreBox').checked;
+      cfg.showColumnHeaders = document.getElementById('omrShowColHeaders').checked;
+      cfg.showQuestionNumbers = document.getElementById('omrShowQNums').checked;
+      cfg.showBubbleLetters = document.getElementById('omrShowBubbleLetters').checked;
+      cfg.customTitleLabel = document.getElementById('omrCustomTitle').value;
+      cfg.customNameLabel = document.getElementById('omrCustomName').value;
+      cfg.customIdLabel = document.getElementById('omrCustomId').value;
+      cfg.customScoreLabel = document.getElementById('omrCustomScore').value;
+      setDirty(true);
+    }
+
+    function applyOmrPreset(showAll){
+      const cfg = ensureOmrFieldCfg();
+      cfg.showSchoolName = showAll;
+      cfg.showTitle = showAll;
+      cfg.showCode = showAll;
+      cfg.showSubject = showAll;
+      if (!showAll) cfg.showCurriculum = false;
+      cfg.showExamTime = showAll;
+      cfg.showQuestionSummary = showAll;
+      cfg.showStudentName = showAll;
+      cfg.showStudentId = showAll;
+      cfg.showScoreBox = false;
+      cfg.showColumnHeaders = showAll;
+      cfg.showQuestionNumbers = showAll;
+      cfg.showBubbleLetters = showAll;
+      setDirty(true);
+      renderLayoutDesigner();
+    }
+
+    function applyLayoutTemplateObj(tpl){
+      if (!draft || !tpl) return;
+      draft.examPageCount = Number(tpl.examPageCount || 0);
+      draft.examColumnCount = Number(tpl.examColumnCount || 1);
+      draft.omrWidthCm = Number(tpl.omrWidthCm || 8.5);
+      draft.omrPlacement = tpl.omrPlacement || 'TOP_RIGHT';
+      if (tpl.labelPlacements) draft.labelPlacements = cloneQuiz(tpl.labelPlacements);
+      if (tpl.omrFieldConfig) draft.omrFieldConfig = cloneQuiz(tpl.omrFieldConfig);
+      document.getElementById('lPages').value = String(draft.examPageCount);
+      document.getElementById('lCols').value = String(draft.examColumnCount);
+      const wVal = Number(draft.omrWidthCm || 8.5).toFixed(1);
+      document.getElementById('lOmrWidth').value = (wVal === '8.0' || wVal === '9.0' || wVal === '9.5') ? wVal : '8.5';
+      document.getElementById('lOmrPos').value = draft.omrPlacement;
+      setDirty(true);
+      renderLayoutDesigner();
+    }
+
+    function currentLayoutPayload(name){
+      return {
+        name: name || 'Default Layout',
+        examPageCount: Number(draft.examPageCount || 0),
+        examColumnCount: Number(draft.examColumnCount || 1),
+        omrWidthCm: Number(draft.omrWidthCm || 8.5),
+        omrPlacement: draft.omrPlacement || 'TOP_RIGHT',
+        labelPlacements: draft.labelPlacements || defaultPlacements(lang === 'ar'),
+        omrFieldConfig: ensureOmrFieldCfg()
+      };
+    }
+
+    async function saveAsLayoutTemplatePrompt(){
+      const msg = lang === 'ar' ? 'أدخل اسم قالب التخطيط:' : 'Enter a name for this layout template:';
+      const name = prompt(msg, (draft && draft.title ? draft.title + ' Layout' : 'Exam Layout'));
+      if (!name || !name.trim()) return;
+      const setDef = !!(document.getElementById('chkSaveLayoutDefault') && document.getElementById('chkSaveLayoutDefault').checked);
+      const payload = Object.assign(currentLayoutPayload(name.trim()), { setAsDefault: setDef });
+      const res = await fetch('/api/layout-templates', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify(payload)
+      });
+      if (res.ok) {
+        hostSettings = await res.json();
+        renderSavedLayoutTemplates();
+        toast(lang === 'ar' ? 'تم حفظ قالب التخطيط!' : 'Layout template saved!');
+      } else {
+        toast('Failed to save template.');
+      }
+    }
+
+    async function deleteLayoutTemplateById(id){
+      const res = await fetch('/api/layout-templates/' + encodeURIComponent(id), { method:'DELETE' });
+      if (res.ok) {
+        hostSettings = await res.json();
+        renderSavedLayoutTemplates();
+        toast(lang === 'ar' ? 'تم حذف القالب' : 'Template deleted');
+      }
+    }
+
+    async function clearDefaultLayout(){
+      const res = await fetch('/api/default-layout', { method:'DELETE' });
+      if (res.ok) {
+        hostSettings = await res.json();
+        renderSavedLayoutTemplates();
+        toast(lang === 'ar' ? 'تم مسح التخطيط الافتراضي' : 'Default layout reset');
+      }
+    }
+
+    async function applyCurrentLayoutToAllExams(){
+      const res = await fetch('/api/apply-layout-all', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify(currentLayoutPayload('Applied Layout'))
+      });
+      if (res.ok) {
+        const data = await res.json();
+        toast((lang === 'ar' ? 'تم تطبيق التخطيط على ' : 'Applied layout to ') + data.updatedCount + (lang === 'ar' ? ' اختبارات' : ' exam(s)'));
+        await refreshAll();
+      } else {
+        toast('Failed to apply layout.');
+      }
+    }
+
+    function renderSavedLayoutTemplates(){
+      const row = document.getElementById('savedLayoutTemplatesRow');
+      const resetBtn = document.getElementById('btnResetDefaultLayout');
+      if (!row) return;
+      row.innerHTML = '';
+      const defLay = hostSettings.defaultLayout;
+      if (resetBtn) resetBtn.classList.toggle('hidden', !defLay);
+      if (defLay) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'palette-chip active';
+        b.textContent = (t().omrFields && t().omrFields.defBadge) || 'Active Default';
+        b.onclick = () => applyLayoutTemplateObj(defLay);
+        row.appendChild(b);
+      }
+      const list = Array.isArray(hostSettings.savedLayoutTemplates) ? hostSettings.savedLayoutTemplates : [];
+      list.forEach(tpl => {
+        const wrap = document.createElement('span');
+        wrap.className = 'palette-chip';
+        wrap.style.display = 'inline-flex';
+        wrap.style.alignItems = 'center';
+        wrap.style.gap = '6px';
+        const lbl = document.createElement('span');
+        lbl.textContent = tpl.name;
+        lbl.onclick = () => applyLayoutTemplateObj(tpl);
+        const rm = document.createElement('span');
+        rm.textContent = '×';
+        rm.style.fontWeight = '700';
+        rm.onclick = (ev) => { ev.stopPropagation(); deleteLayoutTemplateById(tpl.id); };
+        wrap.appendChild(lbl);
+        wrap.appendChild(rm);
+        row.appendChild(wrap);
+      });
+      if (!defLay && !list.length) {
+        row.innerHTML = '<span style="font-size:12px;color:var(--muted)">' + (lang === 'ar' ? 'لا توجد قوالب محفوظة بعد.' : 'No reusable templates saved yet.') + '</span>';
+      }
+    }
+
     function applyLabelPreset(rtl){
       draft.labelPlacements = defaultPlacements(rtl);
       setDirty(true);
@@ -1072,6 +1348,25 @@ internal object HostPortalHtml {
     function renderLayoutDesigner(){
       if (!draft) return;
       if (!draft.labelPlacements) draft.labelPlacements = defaultPlacements(false);
+      renderSavedLayoutTemplates();
+      const cfg = ensureOmrFieldCfg();
+      document.getElementById('omrShowSchool').checked = cfg.showSchoolName !== false;
+      document.getElementById('omrShowTitle').checked = cfg.showTitle !== false;
+      document.getElementById('omrShowCode').checked = cfg.showCode !== false;
+      document.getElementById('omrShowSubject').checked = cfg.showSubject !== false;
+      document.getElementById('omrShowCurriculum').checked = !!cfg.showCurriculum;
+      document.getElementById('omrShowTime').checked = cfg.showExamTime !== false;
+      document.getElementById('omrShowSummary').checked = cfg.showQuestionSummary !== false;
+      document.getElementById('omrShowStudentName').checked = cfg.showStudentName !== false;
+      document.getElementById('omrShowStudentId').checked = cfg.showStudentId !== false;
+      document.getElementById('omrShowScoreBox').checked = !!cfg.showScoreBox;
+      document.getElementById('omrShowColHeaders').checked = cfg.showColumnHeaders !== false;
+      document.getElementById('omrShowQNums').checked = cfg.showQuestionNumbers !== false;
+      document.getElementById('omrShowBubbleLetters').checked = cfg.showBubbleLetters !== false;
+      document.getElementById('omrCustomTitle').value = cfg.customTitleLabel || '';
+      document.getElementById('omrCustomName').value = cfg.customNameLabel || '';
+      document.getElementById('omrCustomId').value = cfg.customIdLabel || '';
+      document.getElementById('omrCustomScore').value = cfg.customScoreLabel || '';
       const pal = document.getElementById('labelPalette');
       pal.innerHTML = '';
       ALL_LABELS.forEach(id => {
@@ -1121,7 +1416,13 @@ internal object HostPortalHtml {
       }
     }
 
-    async function saveCurrentExam(silent = false){
+    async function saveLayoutAndDefault(){
+      const chk = document.getElementById('chkSaveLayoutDefault');
+      const setDef = !!(chk && chk.checked);
+      return saveCurrentExam(false, setDef);
+    }
+
+    async function saveCurrentExam(silent = false, setAsDefault = false){
       if (!draft) return null;
       if (!(draft.title || '').trim()) {
         toast('Please enter an exam title first.');
@@ -1130,7 +1431,8 @@ internal object HostPortalHtml {
         return null;
       }
       const isUpdate = !!(draft.id && draft.id.trim());
-      const url = isUpdate ? ('/api/quizzes/' + encodeURIComponent(draft.id)) : '/api/quizzes';
+      const baseUrl = isUpdate ? ('/api/quizzes/' + encodeURIComponent(draft.id)) : '/api/quizzes';
+      const url = setAsDefault ? (baseUrl + '?setAsDefault=1') : baseUrl;
       const method = isUpdate ? 'PUT' : 'POST';
       const res = await fetch(url, {
         method,
@@ -1147,7 +1449,7 @@ internal object HostPortalHtml {
       draft = cloneQuiz(saved);
       setDirty(false);
       await refreshAll();
-      if (!silent) toast('Exam saved to mobile device!');
+      if (!silent) toast(setAsDefault ? (lang === 'ar' ? 'تم حفظ التخطيط كافتراضي!' : 'Layout saved & set as default!') : 'Exam saved to mobile device!');
       return saved;
     }
 

@@ -93,6 +93,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.OmrBoxPlacement
+import com.example.data.model.OmrFieldConfig
 import com.example.data.model.QuestionType
 import com.example.data.model.QuizTemplate
 import com.example.data.model.ScoringMode
@@ -103,6 +104,7 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.SyncDialogWindowLayoutDirection
 import com.example.ui.config.UiConfig
+import com.example.ui.config.UiStateSavers
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -121,6 +123,7 @@ fun QuizzesScreen(
     onCreateQuiz: () -> Unit = {},
     onEditQuiz: (QuizTemplate) -> Unit = {},
     onEditTemplateLayout: (QuizTemplate) -> Unit = {},
+    onUpdateOmrFieldConfig: (QuizTemplate, OmrFieldConfig) -> Unit = { _, _ -> },
     onDeleteQuiz: (String) -> Unit,
     onExportPng: (QuizTemplate, Boolean) -> Unit,
     onExportPdf: (QuizTemplate, Boolean) -> Unit,
@@ -270,9 +273,17 @@ fun QuizzesScreen(
     templatePreviewQuiz?.let { quiz ->
         TemplateExportDialog(
             quiz = quiz,
+            defaultSchoolName = defaultSchoolName,
+            defaultSubject = defaultSubject,
+            defaultExamTime = defaultExamTime,
             onDismiss = { templatePreviewQuizId = null },
-            onExportPng = { share -> onExportPng(quiz, share) },
-            onExportPdf = { share -> onExportPdf(quiz, share) }
+            onOpenTemplateEditor = {
+                templatePreviewQuizId = null
+                onEditTemplateLayout(quiz)
+            },
+            onUpdateOmrFieldConfig = { cfg -> onUpdateOmrFieldConfig(quiz, cfg) },
+            onExportPng = { updatedQuiz, share -> onExportPng(updatedQuiz, share) },
+            onExportPdf = { updatedQuiz, share -> onExportPdf(updatedQuiz, share) }
         )
     }
 
@@ -652,18 +663,48 @@ private fun MetaTag(text: String) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TemplateExportDialog(
     quiz: QuizTemplate,
+    defaultSchoolName: String,
+    defaultSubject: String,
+    defaultExamTime: String,
     onDismiss: () -> Unit,
-    onExportPng: (Boolean) -> Unit,
-    onExportPdf: (Boolean) -> Unit
+    onOpenTemplateEditor: () -> Unit,
+    onUpdateOmrFieldConfig: (OmrFieldConfig) -> Unit,
+    onExportPng: (QuizTemplate, Boolean) -> Unit,
+    onExportPdf: (QuizTemplate, Boolean) -> Unit
 ) {
     val s = LocalAppStrings.current
-    val previewBitmap by produceState<Bitmap?>(initialValue = null, quiz) {
+    var localCfg by rememberSaveable(quiz.id, stateSaver = UiStateSavers.OmrFieldConfigSaver) {
+        mutableStateOf(quiz.effectiveOmrFieldConfig())
+    }
+    LaunchedEffect(quiz.omrFieldConfig, quiz.omrShowTitle, quiz.omrShowSubject, quiz.omrShowStudentInfo, quiz.omrShowCode) {
+        localCfg = quiz.effectiveOmrFieldConfig()
+    }
+
+    val effectiveQuiz = remember(quiz, localCfg, defaultSchoolName, defaultSubject, defaultExamTime) {
+        quiz.copy(
+            schoolName = quiz.schoolName.ifBlank { defaultSchoolName },
+            subject = quiz.subject.ifBlank { defaultSubject },
+            examTime = quiz.examTime.ifBlank { defaultExamTime }
+        ).withOmrFieldConfig(localCfg)
+    }
+
+    val previewBitmap by produceState<Bitmap?>(initialValue = null, effectiveQuiz, s.numeralStyle) {
         value = withContext(Dispatchers.Default) {
-            TemplateExporter.renderSheetPngBitmap(quiz, widthPx = 900)
+            TemplateExporter.renderSheetPngBitmap(
+                quiz = effectiveQuiz,
+                widthPx = 900,
+                arabicNumeralStyle = s.numeralStyle
+            )
         }
+    }
+
+    fun applyCfg(next: OmrFieldConfig) {
+        localCfg = next
+        onUpdateOmrFieldConfig(next)
     }
 
     Dialog(
@@ -674,7 +715,7 @@ private fun TemplateExportDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
-                .heightIn(max = 760.dp),
+                .heightIn(max = UiConfig.Dialog.ViewerMaxHeight),
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface
         ) {
@@ -689,45 +730,168 @@ private fun TemplateExportDialog(
                         Text(
                             text = "${quiz.title} • ${quiz.templateCode}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    TextButton(onClick = onDismiss) { Text(s.close) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = onOpenTemplateEditor,
+                            modifier = Modifier.testTag("template_export_edit_omr_btn")
+                        ) {
+                            Icon(Icons.Rounded.DashboardCustomize, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(s.editTemplateLayout)
+                        }
+                        TextButton(onClick = onDismiss) { Text(s.close) }
+                    }
                 }
 
                 Spacer(Modifier.height(10.dp))
 
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .heightIn(max = 430.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    val bmp = previewBitmap
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = s.sheetTemplateTitle,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(bmp.width.toFloat() / bmp.height.toFloat())
-                                .padding(8.dp)
-                        )
-                    } else {
-                        CircularProgressIndicator()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 210.dp, max = 330.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val bmp = previewBitmap
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = s.sheetTemplateTitle,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(bmp.width.toFloat() / bmp.height.toFloat())
+                                    .padding(8.dp)
+                            )
+                        } else {
+                            CircularProgressIndicator()
+                        }
                     }
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(UiConfig.Borders.Thin, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = s.omrCustomizeFieldsTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            applyCfg(
+                                                OmrFieldConfig(
+                                                    customTitleLabel = localCfg.customTitleLabel,
+                                                    customNameLabel = localCfg.customNameLabel,
+                                                    customIdLabel = localCfg.customIdLabel,
+                                                    customScoreLabel = localCfg.customScoreLabel
+                                                )
+                                            )
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.testTag("dialog_omr_preset_all")
+                                    ) {
+                                        Text(s.omrPresetShowAll, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            applyCfg(
+                                                OmrFieldConfig(
+                                                    showSchoolName = false,
+                                                    showTitle = false,
+                                                    showCode = false,
+                                                    showSubject = false,
+                                                    showExamTime = false,
+                                                    showQuestionSummary = false,
+                                                    showStudentName = false,
+                                                    showStudentId = false,
+                                                    showScoreBox = false,
+                                                    showColumnHeaders = false,
+                                                    showQuestionNumbers = false,
+                                                    showBubbleLetters = false,
+                                                    customTitleLabel = localCfg.customTitleLabel,
+                                                    customNameLabel = localCfg.customNameLabel,
+                                                    customIdLabel = localCfg.customIdLabel,
+                                                    customScoreLabel = localCfg.customScoreLabel
+                                                )
+                                            )
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.testTag("dialog_omr_preset_minimal")
+                                    ) {
+                                        Text(s.omrPresetMinimal, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+
+                            val toggleItems = listOf(
+                                Triple("dialog_omr_toggle_school", s.omrFieldSchoolName, localCfg.showSchoolName to { v: Boolean -> applyCfg(localCfg.copy(showSchoolName = v)) }),
+                                Triple("dialog_omr_toggle_title", s.omrFieldExamTitle, localCfg.showTitle to { v: Boolean -> applyCfg(localCfg.copy(showTitle = v)) }),
+                                Triple("dialog_omr_toggle_code", s.omrFieldTemplateCode, localCfg.showCode to { v: Boolean -> applyCfg(localCfg.copy(showCode = v)) }),
+                                Triple("dialog_omr_toggle_subject", s.omrFieldSubject, localCfg.showSubject to { v: Boolean -> applyCfg(localCfg.copy(showSubject = v)) }),
+                                Triple("dialog_omr_toggle_curriculum", s.omrFieldCurriculum, localCfg.showCurriculum to { v: Boolean -> applyCfg(localCfg.copy(showCurriculum = v)) }),
+                                Triple("dialog_omr_toggle_time", s.omrFieldExamTime, localCfg.showExamTime to { v: Boolean -> applyCfg(localCfg.copy(showExamTime = v)) }),
+                                Triple("dialog_omr_toggle_summary", s.omrFieldQuestionSummary, localCfg.showQuestionSummary to { v: Boolean -> applyCfg(localCfg.copy(showQuestionSummary = v)) }),
+                                Triple("dialog_omr_toggle_name", s.omrFieldStudentName, localCfg.showStudentName to { v: Boolean -> applyCfg(localCfg.copy(showStudentName = v)) }),
+                                Triple("dialog_omr_toggle_id", s.omrFieldStudentId, localCfg.showStudentId to { v: Boolean -> applyCfg(localCfg.copy(showStudentId = v)) }),
+                                Triple("dialog_omr_toggle_score", s.omrFieldScoreBox, localCfg.showScoreBox to { v: Boolean -> applyCfg(localCfg.copy(showScoreBox = v)) }),
+                                Triple("dialog_omr_toggle_col_headers", s.omrFieldColHeaders, localCfg.showColumnHeaders to { v: Boolean -> applyCfg(localCfg.copy(showColumnHeaders = v)) }),
+                                Triple("dialog_omr_toggle_q_nums", s.omrFieldQuestionNums, localCfg.showQuestionNumbers to { v: Boolean -> applyCfg(localCfg.copy(showQuestionNumbers = v)) }),
+                                Triple("dialog_omr_toggle_bubble_letters", s.omrFieldBubbleLetters, localCfg.showBubbleLetters to { v: Boolean -> applyCfg(localCfg.copy(showBubbleLetters = v)) })
+                            )
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                toggleItems.forEach { (tag, label, statePair) ->
+                                    val (enabled, onToggle) = statePair
+                                    FilterChip(
+                                        selected = enabled,
+                                        onClick = { onToggle(!enabled) },
+                                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag(tag)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = s.exportHelperText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = s.exportHelperText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
                 Spacer(Modifier.height(12.dp))
 
                 Row(
@@ -735,7 +899,7 @@ private fun TemplateExportDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { onExportPng(false) },
+                        onClick = { onExportPng(effectiveQuiz, false) },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("export_png_save_button"),
@@ -746,7 +910,7 @@ private fun TemplateExportDialog(
                         Text(s.savePng, maxLines = 1)
                     }
                     Button(
-                        onClick = { onExportPng(true) },
+                        onClick = { onExportPng(effectiveQuiz, true) },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("export_png_share_button"),
@@ -765,7 +929,7 @@ private fun TemplateExportDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { onExportPdf(false) },
+                        onClick = { onExportPdf(effectiveQuiz, false) },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("export_pdf_save_button"),
@@ -776,7 +940,7 @@ private fun TemplateExportDialog(
                         Text(s.savePdf, maxLines = 1)
                     }
                     Button(
-                        onClick = { onExportPdf(true) },
+                        onClick = { onExportPdf(effectiveQuiz, true) },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("export_pdf_share_button"),
@@ -810,6 +974,9 @@ private fun ExamDocumentExportDialog(
     var includeOmrSheetPage by rememberSaveable(quiz.id) {
         mutableStateOf(quiz.omrPlacementEnum() != OmrBoxPlacement.OFF)
     }
+    LaunchedEffect(quiz.id, quiz.omrPlacement) {
+        includeOmrSheetPage = quiz.omrPlacementEnum() != OmrBoxPlacement.OFF
+    }
     var includeAnswerKeyPage by rememberSaveable(quiz.id) { mutableStateOf(false) }
     var currentPageIndex by rememberSaveable(quiz.id) { mutableIntStateOf(0) }
 
@@ -818,6 +985,7 @@ private fun ExamDocumentExportDialog(
         quiz,
         defaultSchoolName,
         defaultSubject,
+        defaultCurriculum,
         defaultExamTime,
         includeOmrSheetPage,
         includeAnswerKeyPage
@@ -831,7 +999,8 @@ private fun ExamDocumentExportDialog(
                 includeOmrSheetPage = includeOmrSheetPage,
                 includeAnswerKeyPage = includeAnswerKeyPage,
                 pageWidth = 840,
-                arabicNumeralStyle = s.numeralStyle
+                arabicNumeralStyle = s.numeralStyle,
+                fallbackCurriculum = defaultCurriculum
             )
         }
     }

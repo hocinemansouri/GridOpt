@@ -182,6 +182,7 @@ data class OmrFieldConfig(
     val showStudentName: Boolean = true,
     val showStudentId: Boolean = true,
     val showScoreBox: Boolean = false,
+    val showCurriculum: Boolean = false,
     val showColumnHeaders: Boolean = true,
     val showQuestionNumbers: Boolean = true,
     val showBubbleLetters: Boolean = true,
@@ -197,6 +198,20 @@ data class OmrFieldConfig(
         val secondLine = showStudentId
         return (if (topLine) 1 else 0) + (if (secondLine) 1 else 0)
     }
+}
+
+data class ExamLayoutTemplate(
+    val id: String = "",
+    val name: String = "",
+    val examPageCount: Int = 0,
+    val examColumnCount: Int = 1,
+    val omrWidthCm: Float = 8.5f,
+    val omrPlacement: String = OmrBoxPlacement.TOP_RIGHT.name,
+    val labelPlacements: Map<ExamLabelId, ExamLabelZone> = defaultExamLabelPlacements(),
+    val omrFieldConfig: OmrFieldConfig = OmrFieldConfig(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+) {
+    fun omrPlacementEnum(): OmrBoxPlacement = OmrBoxPlacement.fromRaw(omrPlacement)
 }
 
 data class QuizTemplate(
@@ -254,6 +269,30 @@ data class QuizTemplate(
         omrShowCode = cfg.showCode,
         omrFieldConfig = cfg
     )
+
+    fun toLayoutTemplate(
+        id: String = "",
+        name: String = "",
+        updatedAtMillis: Long = System.currentTimeMillis()
+    ): ExamLayoutTemplate = ExamLayoutTemplate(
+        id = id,
+        name = name.trim().take(60),
+        examPageCount = examPageCount.coerceIn(0, 12),
+        examColumnCount = examColumnCount.coerceIn(1, 3),
+        omrWidthCm = omrWidthCm.coerceIn(8.0f, 9.5f),
+        omrPlacement = OmrBoxPlacement.fromRaw(omrPlacement).name,
+        labelPlacements = QuizTemplate.sanitizeLabelPlacements(labelPlacements),
+        omrFieldConfig = effectiveOmrFieldConfig(),
+        updatedAtMillis = updatedAtMillis
+    )
+
+    fun applyingLayout(layout: ExamLayoutTemplate): QuizTemplate = copy(
+        examPageCount = layout.examPageCount.coerceIn(0, 12),
+        examColumnCount = layout.examColumnCount.coerceIn(1, 3),
+        omrWidthCm = layout.omrWidthCm.coerceIn(8.0f, 9.5f),
+        omrPlacement = OmrBoxPlacement.fromRaw(layout.omrPlacement).name,
+        labelPlacements = QuizTemplate.sanitizeLabelPlacements(layout.labelPlacements)
+    ).withOmrFieldConfig(layout.omrFieldConfig)
 
     fun optionLetters(): List<String> {
         val count = choicesPerQuestion.toInt().coerceIn(3, 5)

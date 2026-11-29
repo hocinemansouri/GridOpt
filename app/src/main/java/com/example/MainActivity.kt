@@ -200,6 +200,8 @@ fun OptiGradeApp() {
     val defaultCurriculum by viewModel.defaultCurriculum.collectAsStateWithLifecycle()
     val defaultExamTime by viewModel.defaultExamTime.collectAsStateWithLifecycle()
     val examTimePresets by viewModel.examTimePresets.collectAsStateWithLifecycle()
+    val defaultExamLayout by viewModel.defaultExamLayout.collectAsStateWithLifecycle()
+    val savedLayoutTemplates by viewModel.savedLayoutTemplates.collectAsStateWithLifecycle()
     val quizzesState by viewModel.quizzesState.collectAsStateWithLifecycle()
     val resultsState by viewModel.resultsState.collectAsStateWithLifecycle()
     val classesState by viewModel.classesState.collectAsStateWithLifecycle()
@@ -439,6 +441,9 @@ fun OptiGradeApp() {
                                 onEditTemplateLayout = { quiz ->
                                     navController.navigate("template_editor/${quiz.id}")
                                 },
+                                onUpdateOmrFieldConfig = { quiz, cfg ->
+                                    viewModel.saveOrUpdateQuiz(quiz.withOmrFieldConfig(cfg))
+                                },
                                 onDeleteQuiz = viewModel::deleteQuiz,
                                 onExportPng = { quiz, share -> viewModel.exportQuizPng(context, quiz, share) },
                                 onExportPdf = { quiz, share -> viewModel.exportQuizPdf(context, quiz, share) },
@@ -499,6 +504,8 @@ fun OptiGradeApp() {
                                 defaultSubject = defaultSubject,
                                 defaultCurriculum = defaultCurriculum,
                                 defaultExamTime = defaultExamTime,
+                                defaultLayout = defaultExamLayout,
+                                savedTemplates = savedLayoutTemplates,
                                 onOpenSettings = {
                                     navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true }
                                 },
@@ -555,14 +562,23 @@ fun OptiGradeApp() {
                                 defaultSubject = defaultSubject,
                                 defaultCurriculum = defaultCurriculum,
                                 defaultExamTime = defaultExamTime,
+                                defaultLayout = defaultExamLayout,
+                                savedTemplates = savedLayoutTemplates,
                                 onBack = { navController.popBackStack() },
-                                onSaveLayout = { updatedQuiz, previewAfter ->
-                                    viewModel.saveOrUpdateQuiz(updatedQuiz) { saved ->
+                                onSaveLayout = { updatedQuiz, previewAfter, saveAsDefault ->
+                                    viewModel.saveExamLayout(updatedQuiz, saveAsDefault) { saved ->
                                         if (previewAfter) {
                                             pendingPreviewQuizId = saved.id
                                         }
                                         navController.popBackStack()
                                     }
+                                },
+                                onSaveAsTemplate = { name, updatedQuiz ->
+                                    viewModel.saveReusableLayoutTemplate(name, updatedQuiz)
+                                },
+                                onDeleteTemplate = viewModel::deleteReusableLayoutTemplate,
+                                onApplyLayoutToAll = { updatedQuiz ->
+                                    viewModel.applyLayoutToAllExams(updatedQuiz.toLayoutTemplate())
                                 }
                             )
                         }
@@ -703,6 +719,12 @@ fun OptiGradeApp() {
                                 onAddExamTimePreset = viewModel::addExamTimePreset,
                                 onRemoveExamTimePreset = viewModel::removeExamTimePreset,
                                 onResetExamTimePresets = viewModel::resetExamTimePresets,
+                                defaultLayout = defaultExamLayout,
+                                savedLayoutTemplates = savedLayoutTemplates,
+                                onResetDefaultLayout = viewModel::clearDefaultExamLayout,
+                                onSetDefaultLayoutTemplate = { tpl -> viewModel.saveDefaultExamLayout(tpl) },
+                                onDeleteLayoutTemplate = viewModel::deleteReusableLayoutTemplate,
+                                onApplyLayoutToAllExams = { tpl -> viewModel.applyLayoutToAllExams(tpl) },
                                 onSaveCustomType = viewModel::saveCustomQuestionType,
                                 onDeleteCustomType = viewModel::deleteCustomQuestionType,
                                 onStartHost = viewModel::startHostServer,

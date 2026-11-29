@@ -68,12 +68,19 @@ object WordDocxExporter {
         val omrEmuW: Long
         val omrEmuH: Long
         if (includeOmrSheetImage) {
-            val omrBmp = TemplateExporter.renderSheetPngBitmap(effectiveQuiz, widthPx = 1100)
+            val omrBmp = TemplateExporter.renderSheetPngBitmap(
+                quiz = effectiveQuiz,
+                widthPx = 1100,
+                arabicNumeralStyle = arabicNumeralStyle
+            )
             val bos = ByteArrayOutputStream()
             omrBmp.compress(Bitmap.CompressFormat.PNG, 100, bos)
             omrPngBytes = bos.toByteArray()
 
-            val dims = SheetSpec.fromQuiz(effectiveQuiz).stripDimensionsCm
+            val dims = SheetSpec.fromQuiz(
+                quiz = effectiveQuiz,
+                arabicNumeralStyle = arabicNumeralStyle
+            ).stripDimensionsCm
             val targetWidthCm = dims.totalWidthCm.coerceIn(7.5f, 16.5f).toDouble()
             val aspectHOverW = if (omrBmp.width > 0) omrBmp.height.toDouble() / omrBmp.width.toDouble() else 1.25
             val rawHeightCm = targetWidthCm * aspectHOverW
@@ -153,10 +160,10 @@ object WordDocxExporter {
         val rtlRunTag = if (hasArabic) "<w:rtl/>" else ""
         val displayExamTime = if (hasArabic) {
             when (examTime.trim().lowercase(Locale.US)) {
-                "60 min", "60 دقيقة" -> "ساعة واحدة"
-                "90 min", "90 دقيقة" -> "ساعة ونصف"
-                "120 min", "120 دقيقة" -> "ساعتين"
-                "180 min", "180 دقيقة" -> "3 ساعات"
+                "60 min", "60 دقيقة", "1 hour", "1 hr" -> "ساعة واحدة"
+                "90 min", "90 دقيقة", "1.5 hours", "1.5 hrs" -> "ساعة ونصف"
+                "120 min", "120 دقيقة", "2 hours", "2 hrs" -> "ساعتين"
+                "180 min", "180 دقيقة", "3 hours", "3 hrs" -> "3 ساعات"
                 else -> examTime
             }
         } else examTime
@@ -177,30 +184,87 @@ object WordDocxExporter {
             }
         }
 
-        // Header Table (School, Title, Code, Subject, Curriculum, Duration, Student Name, ID, Score)
-        val topLeft = buildList {
-            if (isVisible(ExamLabelId.SCHOOL_NAME) && school.isNotBlank()) add(school)
-            if (isVisible(ExamLabelId.SUBJECT) && subject.isNotBlank()) {
-                add(if (hasArabic) "المادة: $subject" else "Subject: $subject")
-            }
-            if (curriculum.isNotBlank()) {
-                add(if (hasArabic) "المنهج: $curriculum" else "Curriculum: $curriculum")
-            }
-        }
         val customScoreLabel = fieldCfg.customScoreLabel.trim().ifBlank {
             if (hasArabic) "الدرجة" else "Score"
         }.trimEnd(':', '：')
-        val topRight = buildList {
-            if (isVisible(ExamLabelId.TEMPLATE_CODE)) add(quiz.templateCode)
-            if (isVisible(ExamLabelId.EXAM_TIME) && displayExamTime.isNotBlank()) {
-                add(if (hasArabic) "المدة: ${arNum(displayExamTime)}" else "Time: $displayExamTime")
+        val customNameLabel = fieldCfg.customNameLabel.trim().ifBlank {
+            if (hasArabic) "اسم الطالب" else "Student Name"
+        }.trimEnd(':', '：')
+        val customIdLabel = fieldCfg.customIdLabel.trim().ifBlank {
+            if (hasArabic) "الرقم" else "ID"
+        }.trimEnd(':', '：')
+
+        fun headerTextFor(id: ExamLabelId): String = when (id) {
+            ExamLabelId.SCHOOL_NAME -> school
+            ExamLabelId.EXAM_TITLE -> fieldCfg.customTitleLabel.trim().ifBlank {
+                quiz.title.ifBlank { if (hasArabic) "نموذج اختبار" else "Examination Paper" }
             }
-            if (isVisible(ExamLabelId.SCORE_BOX)) {
-                add(arNum("$customScoreLabel: ____ / ${quiz.maxScore()}"))
-            }
+            ExamLabelId.SUBJECT -> if (subject.isNotBlank()) {
+                if (hasArabic) "المادة: $subject" else "Subject: $subject"
+            } else ""
+            ExamLabelId.EXAM_TIME -> if (displayExamTime.isNotBlank()) {
+                if (hasArabic) "المدة: ${arNum(displayExamTime)}" else "Time: $displayExamTime"
+            } else ""
+            ExamLabelId.TEMPLATE_CODE -> quiz.templateCode
+            ExamLabelId.STUDENT_NAME -> "$customNameLabel: _______________________"
+            ExamLabelId.STUDENT_ID -> "$customIdLabel: ______________"
+            ExamLabelId.SCORE_BOX -> arNum("$customScoreLabel: ____ / ${quiz.maxScore()}")
+            ExamLabelId.PAGE_NUMBER -> ""
         }
 
-        if (topLeft.isNotEmpty() || topRight.isNotEmpty() || isVisible(ExamLabelId.EXAM_TITLE)) {
+        // Customizable 3x3 Header Grid honoring labelPlacements & OmrFieldConfig
+        val headerZoneRows = listOf(
+            listOf(ExamLabelZone.HEADER_TOP_LEFT, ExamLabelZone.HEADER_TOP_CENTER, ExamLabelZone.HEADER_TOP_RIGHT),
+            listOf(ExamLabelZone.HEADER_MID_LEFT, ExamLabelZone.HEADER_MID_CENTER, ExamLabelZone.HEADER_MID_RIGHT),
+            listOf(ExamLabelZone.HEADER_BOT_LEFT, ExamLabelZone.HEADER_BOT_CENTER, ExamLabelZone.HEADER_BOT_RIGHT)
+        )
+        val colAligns = listOf("left", "center", "right")
+        val curriculumText = if (fieldCfg.showCurriculum && curriculum.isNotBlank()) {
+            if (hasArabic) "المنهج: $curriculum" else "Curriculum: $curriculum"
+        } else ""
+        var curriculumPlaced = curriculumText.isBlank()
+
+        data class DocxHeaderItem(
+            val text: String,
+            val bold: Boolean,
+            val sizeHalfPt: Int,
+            val colorHex: String
+        )
+
+        val resolvedRows: List<List<MutableList<DocxHeaderItem>>> = headerZoneRows.map { rowZones ->
+            rowZones.map { zone ->
+                val list = mutableListOf<DocxHeaderItem>()
+                ExamLabelId.entries
+                    .filter { it != ExamLabelId.PAGE_NUMBER && placements[it] == zone && isVisible(it) }
+                    .forEach { id ->
+                        val txt = headerTextFor(id)
+                        if (txt.isNotBlank()) {
+                            val (bold, sizeHalfPt, colorHex) = when (id) {
+                                ExamLabelId.SCHOOL_NAME -> Triple(true, 22, "0D9488")
+                                ExamLabelId.EXAM_TITLE -> Triple(true, 28, "0F172A")
+                                ExamLabelId.TEMPLATE_CODE -> Triple(true, 21, "0D9488")
+                                ExamLabelId.SCORE_BOX -> Triple(true, 21, "0F172A")
+                                else -> Triple(false, 21, "334155")
+                            }
+                            list += DocxHeaderItem(txt, bold, sizeHalfPt, colorHex)
+                            if (id == ExamLabelId.SUBJECT && !curriculumPlaced) {
+                                list += DocxHeaderItem(curriculumText, false, 20, "475569")
+                                curriculumPlaced = true
+                            }
+                        }
+                    }
+                list
+            }
+        }
+        if (!curriculumPlaced) {
+            val fallbackCol = if (hasArabic) 2 else 0
+            resolvedRows[1][fallbackCol].add(DocxHeaderItem(curriculumText, false, 20, "475569"))
+        }
+
+        val nonEmptyRowIndices = resolvedRows.indices.filter { rIdx ->
+            resolvedRows[rIdx].any { it.isNotEmpty() }
+        }
+        if (nonEmptyRowIndices.isNotEmpty()) {
             sb.append(
                 """<w:tbl><w:tblPr><w:tblW w:w="9638" w:type="dxa"/>""" +
                     """<w:tblBorders>""" +
@@ -208,77 +272,41 @@ object WordDocxExporter {
                     """<w:bottom w:val="single" w:sz="10" w:space="0" w:color="0D9488"/>""" +
                     """<w:left w:val="none"/><w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/>""" +
                     """</w:tblBorders></w:tblPr>""" +
-                    """<w:tblGrid><w:gridCol w:w="5400"/><w:gridCol w:w="4238"/></w:tblGrid>"""
+                    """<w:tblGrid><w:gridCol w:w="3212"/><w:gridCol w:w="3214"/><w:gridCol w:w="3212"/></w:tblGrid>"""
             )
-            val leftCol = if (hasArabic) topRight else topLeft
-            val rightCol = if (hasArabic) topLeft else topRight
-            sb.append("<w:tr>")
-            sb.append("<w:tc><w:tcPr><w:tcW w:w=\"5400\" w:type=\"dxa\"/></w:tcPr>")
-            if (leftCol.isEmpty()) {
-                sb.append("<w:p><w:pPr>$bidiTag</w:pPr></w:p>")
-            } else {
-                leftCol.forEach { line ->
-                    sb.append(paragraphXml(line, bold = false, sizeHalfPt = 21, colorHex = "334155", hasArabic = hasArabic, align = "left"))
+            val colWidths = listOf(3212, 3214, 3212)
+            nonEmptyRowIndices.forEachIndexed { pos, rIdx ->
+                val cols = resolvedRows[rIdx]
+                val topBorderXml = if (rIdx == 2 && pos > 0) {
+                    """<w:tcBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="E2E8F0"/></w:tcBorders>"""
+                } else ""
+                sb.append("<w:tr>")
+                cols.forEachIndexed { cIdx, items ->
+                    sb.append("""<w:tc><w:tcPr><w:tcW w:w="${colWidths[cIdx]}" w:type="dxa"/>$topBorderXml</w:tcPr>""")
+                    if (items.isEmpty()) {
+                        sb.append("<w:p><w:pPr>$bidiTag</w:pPr></w:p>")
+                    } else {
+                        items.forEach { item ->
+                            sb.append(
+                                paragraphXml(
+                                    text = item.text,
+                                    bold = item.bold,
+                                    sizeHalfPt = item.sizeHalfPt,
+                                    colorHex = item.colorHex,
+                                    hasArabic = hasArabic,
+                                    align = colAligns[cIdx],
+                                    spaceBefore = 25,
+                                    spaceAfter = 35
+                                )
+                            )
+                        }
+                    }
+                    sb.append("</w:tc>")
                 }
+                sb.append("</w:tr>")
             }
-            sb.append("</w:tc>")
-            sb.append("<w:tc><w:tcPr><w:tcW w:w=\"4238\" w:type=\"dxa\"/></w:tcPr>")
-            if (rightCol.isEmpty()) {
-                sb.append("<w:p><w:pPr>$bidiTag</w:pPr></w:p>")
-            } else {
-                rightCol.forEach { line ->
-                    sb.append(paragraphXml(line, bold = true, sizeHalfPt = 21, colorHex = "0F172A", hasArabic = hasArabic, align = "right"))
-                }
-            }
-            sb.append("</w:tc></w:tr>")
             sb.append("</w:tbl>")
-        }
-
-        if (isVisible(ExamLabelId.EXAM_TITLE)) {
-            val titleTxt = fieldCfg.customTitleLabel.trim().ifBlank {
-                quiz.title.ifBlank { if (hasArabic) "نموذج اختبار" else "Examination Paper" }
-            }
-            sb.append(
-                paragraphXml(
-                    text = titleTxt,
-                    bold = true,
-                    sizeHalfPt = 32,
-                    colorHex = "0F172A",
-                    hasArabic = hasArabic,
-                    align = "center",
-                    spaceBefore = 140,
-                    spaceAfter = 80
-                )
-            )
-        }
-
-        val customNameLabel = fieldCfg.customNameLabel.trim().ifBlank {
-            if (hasArabic) "اسم الطالب" else "Student Name"
-        }.trimEnd(':', '：')
-        val customIdLabel = fieldCfg.customIdLabel.trim().ifBlank {
-            if (hasArabic) "الرقم" else "ID"
-        }.trimEnd(':', '：')
-        val studentLineParts = buildList {
-            if (isVisible(ExamLabelId.STUDENT_NAME)) {
-                add("$customNameLabel: ___________________________")
-            }
-            if (isVisible(ExamLabelId.STUDENT_ID)) {
-                add("$customIdLabel: ______________")
-            }
-        }
-        if (studentLineParts.isNotEmpty()) {
-            sb.append(
-                paragraphXml(
-                    text = studentLineParts.joinToString("     "),
-                    bold = false,
-                    sizeHalfPt = 22,
-                    colorHex = "1E293B",
-                    hasArabic = hasArabic,
-                    align = if (hasArabic) "right" else "left",
-                    spaceBefore = 60,
-                    spaceAfter = 140
-                )
-            )
+            sb.append("""<w:p><w:pPr>$bidiTag<w:spacing w:before="0" w:after="60"/></w:pPr></w:p>""")
         }
 
         // Embedded OMR Sheet Image
@@ -329,7 +357,12 @@ object WordDocxExporter {
             val content = quiz.questionContents[q.toString()]
             val promptBody = content?.prompt?.takeIf { it.isNotBlank() }
                 ?: if (hasArabic) arNum("سؤال $q") else "Question $q"
-            val qPromptLine = "${arNum(q.toString())}. $promptBody"
+            val promptHasAr = promptBody.any { it in '\u0600'..'\u06FF' }
+            val qPromptLine = if (hasArabic && promptHasAr) {
+                "\u200F${arNum(q.toString())}. $promptBody"
+            } else {
+                "${arNum(q.toString())}. $promptBody"
+            }
 
             sb.append(
                 paragraphXml(
@@ -362,38 +395,45 @@ object WordDocxExporter {
                     )
                 }
                 fmt.isYesNo -> {
-                    val line = if (hasArabic) "( Y ) نعم      ( N ) لا" else "( Y ) Yes      ( N ) No"
-                    sb.append(
-                        paragraphXml(
-                            text = line,
-                            bold = false,
-                            sizeHalfPt = 21,
-                            colorHex = "334155",
-                            hasArabic = hasArabic,
-                            align = if (hasArabic) "right" else "left",
-                            spaceBefore = 20,
-                            spaceAfter = 60,
-                            indentDxa = 360
+                    if (hasArabic) {
+                        sb.append(rtlYesNoParagraphXml())
+                    } else {
+                        sb.append(
+                            paragraphXml(
+                                text = "( Y ) Yes      ( N ) No",
+                                bold = false,
+                                sizeHalfPt = 21,
+                                colorHex = "334155",
+                                hasArabic = false,
+                                align = "left",
+                                spaceBefore = 20,
+                                spaceAfter = 60,
+                                indentDxa = 360
+                            )
                         )
-                    )
+                    }
                 }
                 else -> {
                     fmt.options.forEach { opt ->
                         val optText = content?.optionTexts?.get(opt)?.takeIf { it.isNotBlank() }
                             ?: if (hasArabic) "خيار $opt" else "Option $opt"
-                        sb.append(
-                            paragraphXml(
-                                text = "($opt) $optText",
-                                bold = false,
-                                sizeHalfPt = 21,
-                                colorHex = "334155",
-                                hasArabic = hasArabic,
-                                align = if (hasArabic) "right" else "left",
-                                spaceBefore = 10,
-                                spaceAfter = 25,
-                                indentDxa = 360
+                        if (hasArabic) {
+                            sb.append(rtlOptionParagraphXml(opt, optText))
+                        } else {
+                            sb.append(
+                                paragraphXml(
+                                    text = "($opt) $optText",
+                                    bold = false,
+                                    sizeHalfPt = 21,
+                                    colorHex = "334155",
+                                    hasArabic = false,
+                                    align = "left",
+                                    spaceBefore = 10,
+                                    spaceAfter = 25,
+                                    indentDxa = 360
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
@@ -464,9 +504,8 @@ object WordDocxExporter {
         spaceAfter: Int = 40,
         indentDxa: Int = 0
     ): String {
-        val clean = escapeXml(sanitizeXmlText(text))
+        val sanitized = sanitizeXmlText(text)
         val bidiTag = if (hasArabic) "<w:bidi/>" else ""
-        val rtlTag = if (hasArabic) "<w:rtl/>" else ""
         val jc = when (align) {
             "center" -> "center"
             "right" -> "right"
@@ -476,11 +515,152 @@ object WordDocxExporter {
             if (hasArabic) """<w:ind w:start="$indentDxa"/>""" else """<w:ind w:left="$indentDxa"/>"""
         } else ""
         val boldXml = if (bold) "<w:b/><w:bCs/>" else ""
+        val runsXml = buildString {
+            val segments = if (hasArabic) splitBidiRuns(sanitized) else listOf(sanitized to false)
+            for ((segText, segRtl) in segments) {
+                val cleanSeg = escapeXml(segText)
+                val rtlTag = if (segRtl) "<w:rtl/>" else ""
+                append(
+                    """<w:r><w:rPr>$rtlTag$boldXml<w:color w:val="$colorHex"/><w:sz w:val="$sizeHalfPt"/><w:szCs w:val="$sizeHalfPt"/></w:rPr>""" +
+                        """<w:t xml:space="preserve">$cleanSeg</w:t></w:r>"""
+                )
+            }
+        }
         return """<w:p>""" +
             """<w:pPr>$bidiTag<w:jc w:val="$jc"/><w:spacing w:before="$spaceBefore" w:after="$spaceAfter"/>$indentXml</w:pPr>""" +
-            """<w:r><w:rPr>$rtlTag$boldXml<w:color w:val="$colorHex"/><w:sz w:val="$sizeHalfPt"/><w:szCs w:val="$sizeHalfPt"/></w:rPr>""" +
-            """<w:t xml:space="preserve">$clean</w:t></w:r>""" +
+            runsXml +
             """</w:p>"""
+    }
+
+    private fun rtlOptionParagraphXml(optionCode: String, optionText: String): String {
+        val cleanCode = escapeXml(sanitizeXmlText(optionCode))
+        val sanitizedText = sanitizeXmlText(optionText)
+        val textRunsXml = buildString {
+            for ((segText, segRtl) in splitBidiRuns(sanitizedText)) {
+                val cleanSeg = escapeXml(segText)
+                val rtlTag = if (segRtl) "<w:rtl/>" else ""
+                append(
+                    """<w:r><w:rPr>$rtlTag<w:color w:val="334155"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr>""" +
+                        """<w:t xml:space="preserve">$cleanSeg</w:t></w:r>"""
+                )
+            }
+        }
+        return """<w:p>""" +
+            """<w:pPr><w:bidi/><w:jc w:val="right"/><w:spacing w:before="10" w:after="25"/><w:ind w:start="360"/></w:pPr>""" +
+            """<w:r><w:rPr><w:b/><w:bCs/><w:color w:val="0F172A"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr>""" +
+            """<w:t xml:space="preserve">&#x200E;($cleanCode)&#x200E;&#x200F;  </w:t></w:r>""" +
+            textRunsXml +
+            """</w:p>"""
+    }
+
+    private fun rtlYesNoParagraphXml(): String =
+        """<w:p>""" +
+            """<w:pPr><w:bidi/><w:jc w:val="right"/><w:spacing w:before="20" w:after="60"/><w:ind w:start="360"/></w:pPr>""" +
+            """<w:r><w:rPr><w:b/><w:bCs/><w:color w:val="0F172A"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr>""" +
+            """<w:t xml:space="preserve">&#x200E;(Y)&#x200E;&#x200F; </w:t></w:r>""" +
+            """<w:r><w:rPr><w:rtl/><w:color w:val="334155"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr>""" +
+            """<w:t xml:space="preserve">نعم      </w:t></w:r>""" +
+            """<w:r><w:rPr><w:b/><w:bCs/><w:color w:val="0F172A"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr>""" +
+            """<w:t xml:space="preserve">&#x200E;(N)&#x200E;&#x200F; </w:t></w:r>""" +
+            """<w:r><w:rPr><w:rtl/><w:color w:val="334155"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr>""" +
+            """<w:t xml:space="preserve">لا</w:t></w:r>""" +
+            """</w:p>"""
+
+    private fun isRtlScriptChar(ch: Char): Boolean =
+        ch in '\u0600'..'\u06FF' ||
+            ch in '\u0750'..'\u077F' ||
+            ch in '\u08A0'..'\u08FF' ||
+            ch in '\uFB50'..'\uFDFF' ||
+            ch in '\uFE70'..'\uFEFF' ||
+            ch == '\u200F'
+
+    private fun isLtrStrongOrDigitChar(ch: Char): Boolean =
+        (ch.isLetter() && !isRtlScriptChar(ch)) ||
+            ch in '0'..'9' ||
+            ch in '\u0660'..'\u0669' ||
+            ch == '\u200E'
+
+    private fun isInlineLtrSymbol(ch: Char): Boolean =
+        ch == '+' || ch == '#' || ch == '%' || ch == '&' || ch == '_' || ch == '\'' || ch == '/'
+
+    internal fun splitBidiRuns(text: String): List<Pair<String, Boolean>> {
+        if (text.isEmpty()) return emptyList()
+        val hasRtl = text.any { isRtlScriptChar(it) }
+        if (!hasRtl) return listOf(text to false)
+        val hasLtr = text.any { isLtrStrongOrDigitChar(it) }
+        if (!hasLtr) return listOf(text to true)
+
+        val runs = mutableListOf<Pair<String, Boolean>>()
+        val n = text.length
+        var i = 0
+        var prevIsRtl: Boolean? = null
+
+        fun peekNextStrongIsRtl(fromIdx: Int): Boolean? {
+            for (k in fromIdx until n) {
+                val c = text[k]
+                if (isRtlScriptChar(c)) return true
+                if (isLtrStrongOrDigitChar(c)) return false
+            }
+            return null
+        }
+
+        while (i < n) {
+            val ch = text[i]
+            val segIsRtl: Boolean
+            val segEnd: Int
+            when {
+                isRtlScriptChar(ch) -> {
+                    segIsRtl = true
+                    var j = i + 1
+                    while (j < n && isRtlScriptChar(text[j])) j++
+                    segEnd = j
+                }
+                isLtrStrongOrDigitChar(ch) -> {
+                    segIsRtl = false
+                    var j = i + 1
+                    while (j < n && isLtrStrongOrDigitChar(text[j])) j++
+                    segEnd = j
+                }
+                else -> {
+                    var j = i + 1
+                    while (j < n && !isRtlScriptChar(text[j]) && !isLtrStrongOrDigitChar(text[j])) j++
+                    val nextIsRtl = peekNextStrongIsRtl(j)
+                    segIsRtl = when {
+                        prevIsRtl == false && nextIsRtl == false -> false
+                        prevIsRtl == false && nextIsRtl == true && isInlineLtrSymbol(ch) -> {
+                            var symEnd = i
+                            while (symEnd < j && !text[symEnd].isWhitespace() && isInlineLtrSymbol(text[symEnd])) {
+                                symEnd++
+                            }
+                            if (symEnd > i) {
+                                val ltrPart = text.substring(i, symEnd)
+                                if (runs.isNotEmpty() && !runs.last().second) {
+                                    runs[runs.lastIndex] = (runs.last().first + ltrPart) to false
+                                } else {
+                                    runs.add(ltrPart to false)
+                                }
+                                prevIsRtl = false
+                                i = symEnd
+                                continue
+                            }
+                            true
+                        }
+                        prevIsRtl == false && nextIsRtl == null && isInlineLtrSymbol(ch) -> false
+                        else -> true
+                    }
+                    segEnd = j
+                }
+            }
+            val piece = text.substring(i, segEnd)
+            if (runs.isNotEmpty() && runs.last().second == segIsRtl) {
+                runs[runs.lastIndex] = (runs.last().first + piece) to segIsRtl
+            } else {
+                runs.add(piece to segIsRtl)
+            }
+            prevIsRtl = segIsRtl
+            i = segEnd
+        }
+        return runs
     }
 
     private fun inlineImageParagraphXml(relId: String, cxEmu: Long, cyEmu: Long): String =

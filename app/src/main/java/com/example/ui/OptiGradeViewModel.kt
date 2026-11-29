@@ -10,10 +10,12 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.analytics.AnalyticsCalculator
+import com.example.data.local.JsonMapCodec
 import com.example.data.local.LocalOptiGradeRepository
 import com.example.data.model.AppThemeMode
 import com.example.data.model.ArabicNumeralStyle
 import com.example.data.model.CustomQuestionType
+import com.example.data.model.ExamLayoutTemplate
 import com.example.data.model.QuestionType
 import com.example.data.model.QuizAnalytics
 import com.example.data.model.QuizTemplate
@@ -172,6 +174,16 @@ class OptiGradeViewModel(
     )
     val examTimePresets: StateFlow<List<String>> = _examTimePresets.asStateFlow()
 
+    private val _defaultExamLayout = MutableStateFlow(
+        JsonMapCodec.decodeExamLayoutTemplate(prefs.getString(KEY_DEFAULT_EXAM_LAYOUT, null))
+    )
+    val defaultExamLayout: StateFlow<ExamLayoutTemplate?> = _defaultExamLayout.asStateFlow()
+
+    private val _savedLayoutTemplates = MutableStateFlow(
+        JsonMapCodec.decodeExamLayoutTemplateList(prefs.getString(KEY_SAVED_LAYOUT_TEMPLATES, null))
+    )
+    val savedLayoutTemplates: StateFlow<List<ExamLayoutTemplate>> = _savedLayoutTemplates.asStateFlow()
+
     val hostState: StateFlow<HostServerState> = hostServer.state
 
     val customTypesState: StateFlow<List<CustomQuestionType>> = repository.observeCustomQuestionTypes()
@@ -324,6 +336,10 @@ class OptiGradeViewModel(
             )
             KEY_DEFAULT_POINTS -> _defaultPointsPerQuestion.value =
                 sp.getFloat(KEY_DEFAULT_POINTS, 1.0f).toDouble().coerceIn(0.25, 100.0)
+            KEY_DEFAULT_EXAM_LAYOUT -> _defaultExamLayout.value =
+                JsonMapCodec.decodeExamLayoutTemplate(sp.getString(KEY_DEFAULT_EXAM_LAYOUT, null))
+            KEY_SAVED_LAYOUT_TEMPLATES -> _savedLayoutTemplates.value =
+                JsonMapCodec.decodeExamLayoutTemplateList(sp.getString(KEY_SAVED_LAYOUT_TEMPLATES, null))
         }
     }
 
@@ -521,6 +537,140 @@ class OptiGradeViewModel(
 
     fun refreshHostInterfaces() {
         hostServer.refreshInterfaces()
+    }
+
+    fun saveDefaultExamLayout(layout: ExamLayoutTemplate, notify: Boolean = true) {
+        val clean = layout.copy(
+            id = "default",
+            name = layout.name.trim().ifBlank { if (_isArabic.value) "التخطيط الافتراضي" else "Default Layout" },
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        _defaultExamLayout.value = clean
+        prefs.edit().putString(KEY_DEFAULT_EXAM_LAYOUT, JsonMapCodec.encodeExamLayoutTemplate(clean)).apply()
+        if (notify) {
+            _statusMessage.value = if (_isArabic.value) {
+                "تم حفظ تنسيق الصفحة كافتراضي للاختبارات القادمة"
+            } else {
+                "Layout saved as default for upcoming exams"
+            }
+        }
+    }
+
+    fun clearDefaultExamLayout() {
+        _defaultExamLayout.value = null
+        prefs.edit().remove(KEY_DEFAULT_EXAM_LAYOUT).apply()
+        _statusMessage.value = if (_isArabic.value) {
+            "تم مسح التخطيط الافتراضي"
+        } else {
+            "Default exam layout reset"
+        }
+    }
+
+    fun saveReusableLayoutTemplate(
+        name: String,
+        fromQuiz: QuizTemplate,
+        alsoSetDefault: Boolean = false
+    ) {
+        val cleanName = name.trim().take(60).ifBlank {
+            if (_isArabic.value) "قالب تخطيط" else "Layout Template"
+        }
+        val newTemplate = fromQuiz.toLayoutTemplate(
+            id = UUID.randomUUID().toString(),
+            name = cleanName
+        )
+        val existing = _savedLayoutTemplates.value
+            .filterNot { it.name.equals(cleanName, ignoreCase = true) }
+        val updated = (listOf(newTemplate) + existing).take(24)
+        _savedLayoutTemplates.value = updated
+        val editor = prefs.edit()
+            .putString(KEY_SAVED_LAYOUT_TEMPLATES, JsonMapCodec.encodeExamLayoutTemplateList(updated))
+        if (alsoSetDefault) {
+            val def = newTemplate.copy(id = "default")
+            _defaultExamLayout.value = def
+            editor.putString(KEY_DEFAULT_EXAM_LAYOUT, JsonMapCodec.encodeExamLayoutTemplate(def))
+        }
+        editor.apply()
+        _statusMessage.value = if (_isArabic.value) {
+            "تم حفظ القالب: $cleanName"
+        } else {
+            "Saved layout template: $cleanName"
+        }
+    }
+
+    fun deleteReusableLayoutTemplate(templateId: String) {
+        val updated = _savedLayoutTemplates.value.filterNot { it.id == templateId }
+        _savedLayoutTemplates.value = updated
+        prefs.edit()
+            .putString(KEY_SAVED_LAYOUT_TEMPLATES, JsonMapCodec.encodeExamLayoutTemplateList(updated))
+            .apply()
+        _statusMessage.value = if (_isArabic.value) "تم حذف القالب" else "Layout template deleted"
+    }
+
+    fun applyLayoutToAllExams(layout: ExamLayoutTemplate, onComplete: (Int) -> Unit = {}) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val allQuizzes = repository.getAllQuizzesOnce()
+            var updatedCount = 0
+            for (q in allQuizzes) {
+                val res = repository.updateQuiz(q.applyingLayout(layout))
+                if (res.isSuccess) updatedCount++
+            }
+            _isBusy.value = false
+            _statusMessage.value = if (_isArabic.value) {
+                formatArabicNumerals("تم تطبيق التخطيط على $updatedCount اختبارات", _arabicNumeralStyle.value)
+            } else {
+                "Applied layout to $updatedCount exam(s)"
+            }
+            onComplete(updatedCount)
+        }
+    }
+
+    fun saveExamLayout(
+        quiz: QuizTemplate,
+        setAsDefaultForUpcoming: Boolean,
+        onComplete: (QuizTemplate) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val normalized = quiz.copy(
+                schoolName = quiz.schoolName.ifBlank { _defaultSchoolName.value.trim() },
+                subject = quiz.subject.ifBlank { _defaultSubject.value.trim() },
+                curriculum = quiz.curriculum.ifBlank { _defaultCurriculum.value.trim() },
+                examTime = quiz.examTime.ifBlank { _defaultExamTime.value.trim() },
+                updatedAtMillis = System.currentTimeMillis()
+            )
+            val result: Result<QuizTemplate> = if (normalized.id.isBlank()) {
+                repository.saveQuiz(normalized).map { newId ->
+                    _selectedQuizId.value = newId
+                    repository.getQuizById(newId) ?: normalized.copy(id = newId)
+                }
+            } else {
+                repository.updateQuiz(normalized).map {
+                    repository.getQuizById(normalized.id) ?: normalized
+                }
+            }
+            if (setAsDefaultForUpcoming && result.isSuccess) {
+                val def = normalized.toLayoutTemplate(
+                    id = "default",
+                    name = if (_isArabic.value) "التخطيط الافتراضي" else "Default Layout"
+                )
+                _defaultExamLayout.value = def
+                prefs.edit().putString(KEY_DEFAULT_EXAM_LAYOUT, JsonMapCodec.encodeExamLayoutTemplate(def)).apply()
+            }
+            _isBusy.value = false
+            result.onSuccess { savedQuiz ->
+                _statusMessage.value = if (setAsDefaultForUpcoming) {
+                    if (_isArabic.value) "تم حفظ التخطيط وتعيينه كافتراضي للاختبارات القادمة"
+                    else "Layout saved & set as default for upcoming exams"
+                } else {
+                    if (_isArabic.value) "تم حفظ تخطيط الاختبار"
+                    else "Exam layout saved"
+                }
+                onComplete(savedQuiz)
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "Unable to save exam layout"
+            }
+        }
     }
 
     fun saveOrUpdateQuiz(quiz: QuizTemplate, onComplete: (QuizTemplate) -> Unit = {}) {
@@ -1490,7 +1640,16 @@ class OptiGradeViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             val outcome = runCatching {
-                withContext(Dispatchers.IO) { TemplateExporter.exportSheetPng(context, quiz) }
+                withContext(Dispatchers.IO) {
+                    TemplateExporter.exportSheetPng(
+                        context = context,
+                        quiz = quiz,
+                        fallbackSchoolName = _defaultSchoolName.value,
+                        fallbackSubject = _defaultSubject.value,
+                        fallbackExamTime = _defaultExamTime.value,
+                        arabicNumeralStyle = _arabicNumeralStyle.value
+                    )
+                }
             }
             _isBusy.value = false
             outcome.onSuccess { out ->
@@ -1511,7 +1670,16 @@ class OptiGradeViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             val outcome = runCatching {
-                withContext(Dispatchers.IO) { TemplateExporter.exportSheetPdf(context, quiz) }
+                withContext(Dispatchers.IO) {
+                    TemplateExporter.exportSheetPdf(
+                        context = context,
+                        quiz = quiz,
+                        fallbackSchoolName = _defaultSchoolName.value,
+                        fallbackSubject = _defaultSubject.value,
+                        fallbackExamTime = _defaultExamTime.value,
+                        arabicNumeralStyle = _arabicNumeralStyle.value
+                    )
+                }
             }
             _isBusy.value = false
             outcome.onSuccess { out ->
@@ -1547,7 +1715,8 @@ class OptiGradeViewModel(
                         fallbackExamTime = _defaultExamTime.value,
                         includeOmrSheetPage = includeOmrSheetPage,
                         includeAnswerKeyPage = includeAnswerKeyPage,
-                        arabicNumeralStyle = _arabicNumeralStyle.value
+                        arabicNumeralStyle = _arabicNumeralStyle.value,
+                        fallbackCurriculum = _defaultCurriculum.value
                     )
                 }
             }
@@ -1740,13 +1909,18 @@ class OptiGradeViewModel(
     ) {
         viewModelScope.launch {
             _isBusy.value = true
+            val baseTarget = if (targetQuiz.id.isBlank() && _defaultExamLayout.value != null) {
+                targetQuiz.applyingLayout(_defaultExamLayout.value!!)
+            } else {
+                targetQuiz
+            }
             val parsedRes = runCatching {
                 withContext(Dispatchers.IO) {
                     val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                         ?: error("Unable to open selected file")
                     ExamSpreadsheetCodec.parseSpreadsheetBytes(
                         bytes = bytes,
-                        currentQuiz = targetQuiz,
+                        currentQuiz = baseTarget,
                         availableCustomTypes = customTypesState.value
                     ).getOrThrow()
                 }
@@ -1854,7 +2028,8 @@ class OptiGradeViewModel(
                             fallbackExamTime = _defaultExamTime.value,
                             includeOmrSheetPage = includeOmrPage,
                             includeAnswerKeyPage = includeAnswerKeyPage,
-                            arabicNumeralStyle = _arabicNumeralStyle.value
+                            arabicNumeralStyle = _arabicNumeralStyle.value,
+                            fallbackCurriculum = _defaultCurriculum.value
                         )
                     }
                 }
@@ -2084,6 +2259,8 @@ class OptiGradeViewModel(
         const val KEY_DEFAULT_CURRICULUM = "pref_default_curriculum"
         const val KEY_EXAM_TIME = "pref_exam_time"
         const val KEY_EXAM_TIME_PRESETS = "pref_exam_time_presets"
+        const val KEY_DEFAULT_EXAM_LAYOUT = "pref_default_exam_layout"
+        const val KEY_SAVED_LAYOUT_TEMPLATES = "pref_saved_layout_templates"
         const val KEY_THEME_MODE = "pref_theme_mode"
         const val STOP_TIMEOUT_MILLIS = 5000L
 

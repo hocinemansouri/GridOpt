@@ -2,12 +2,14 @@ package com.example.server
 
 import android.content.Context
 import com.example.analytics.AnalyticsCalculator
+import com.example.data.local.JsonMapCodec
 import com.example.data.local.LocalOptiGradeRepository
 import com.example.data.model.ArabicNumeralStyle
 import com.example.data.model.CUSTOM_QUESTION_TYPE_PREFIX
 import com.example.data.model.CustomQuestionType
 import com.example.data.model.ExamLabelId
 import com.example.data.model.ExamLabelZone
+import com.example.data.model.ExamLayoutTemplate
 import com.example.data.model.ExamQuestionContent
 import com.example.data.model.OmrBoxPlacement
 import com.example.data.model.OmrFieldConfig
@@ -45,6 +47,7 @@ import java.net.Socket
 import java.net.SocketException
 import java.net.URLDecoder
 import java.util.Locale
+import java.util.UUID
 
 data class HostInterfaceInfo(
     val interfaceName: String,
@@ -99,7 +102,9 @@ class MobileHostServer(
         val isArabic: Boolean = false,
         val defaultScoringMode: String = ScoringMode.PARTIAL_CREDIT.name,
         val defaultPointsPerQuestion: Double = 1.0,
-        val arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN
+        val arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN,
+        val defaultLayout: ExamLayoutTemplate? = null,
+        val savedLayoutTemplates: List<ExamLayoutTemplate> = emptyList()
     )
 
     fun refreshInterfaces() {
@@ -275,6 +280,29 @@ class MobileHostServer(
             request.method == "POST" && path == "/api/settings" -> {
                 handleUpdateSettings(request.body)
             }
+            (request.method == "PUT" || request.method == "POST") && path == "/api/default-layout" -> {
+                handleSetDefaultLayout(request.body)
+            }
+            request.method == "DELETE" && path == "/api/default-layout" -> {
+                handleClearDefaultLayout()
+            }
+            request.method == "POST" && path == "/api/layout-templates" -> {
+                handleSaveLayoutTemplate(request.body)
+            }
+            request.method == "DELETE" && path.startsWith("/api/layout-templates/") -> {
+                val tplId = URLDecoder.decode(path.removePrefix("/api/layout-templates/").trim('/'), "UTF-8")
+                handleDeleteLayoutTemplate(tplId)
+            }
+            request.method == "POST" && path.startsWith("/api/layout-templates/") && path.endsWith("/delete") -> {
+                val tplId = URLDecoder.decode(
+                    path.removePrefix("/api/layout-templates/").removeSuffix("/delete").trim('/'),
+                    "UTF-8"
+                )
+                handleDeleteLayoutTemplate(tplId)
+            }
+            request.method == "POST" && path == "/api/apply-layout-all" -> {
+                handleApplyLayoutToAll(request.body)
+            }
             request.method == "GET" && path == "/api/custom-types" -> {
                 val list = repository.getAllCustomQuestionTypesOnce()
                 jsonResponse(200, "OK", customTypesToJson(list))
@@ -298,11 +326,19 @@ class MobileHostServer(
                 jsonResponse(200, "OK", quizzesToJson(quizzes))
             }
             request.method == "POST" && path == "/api/quizzes" -> {
-                handleCreateOrUpdateQuiz(existingId = null, rawBody = request.body)
+                handleCreateOrUpdateQuiz(
+                    existingId = null,
+                    rawBody = request.body,
+                    setAsDefaultQuery = request.queryParams["setAsDefault"] == "1"
+                )
             }
             request.method == "PUT" && path.startsWith("/api/quizzes/") -> {
                 val quizId = URLDecoder.decode(path.removePrefix("/api/quizzes/").trim('/'), "UTF-8")
-                handleCreateOrUpdateQuiz(existingId = quizId, rawBody = request.body)
+                handleCreateOrUpdateQuiz(
+                    existingId = quizId,
+                    rawBody = request.body,
+                    setAsDefaultQuery = request.queryParams["setAsDefault"] == "1"
+                )
             }
             request.method == "DELETE" && path.startsWith("/api/quizzes/") -> {
                 val quizId = URLDecoder.decode(path.removePrefix("/api/quizzes/").trim('/'), "UTF-8")
@@ -377,6 +413,12 @@ class MobileHostServer(
             defaultPointsPerQuestion = prefs.getFloat("pref_default_points", 1.0f).toDouble().coerceIn(0.25, 100.0),
             arabicNumeralStyle = ArabicNumeralStyle.fromRaw(
                 prefs.getString("pref_arabic_numeral_style", ArabicNumeralStyle.WESTERN.name)
+            ),
+            defaultLayout = JsonMapCodec.decodeExamLayoutTemplate(
+                prefs.getString("pref_default_exam_layout", null)
+            ),
+            savedLayoutTemplates = JsonMapCodec.decodeExamLayoutTemplateList(
+                prefs.getString("pref_saved_layout_templates", null)
             )
         )
     }
@@ -390,6 +432,128 @@ class MobileHostServer(
         put("isArabic", s.isArabic)
         put("defaultScoringMode", s.defaultScoringMode)
         put("defaultPointsPerQuestion", s.defaultPointsPerQuestion)
+        put(
+            "defaultLayout",
+            s.defaultLayout?.let { JsonMapCodec.encodeExamLayoutTemplateObj(it) } ?: JSONObject.NULL
+        )
+        val tplsArr = JSONArray()
+        s.savedLayoutTemplates.forEach { tplsArr.put(JsonMapCodec.encodeExamLayoutTemplateObj(it)) }
+        put("savedLayoutTemplates", tplsArr)
+    }
+
+    private fun parseLayoutTemplateFromJson(obj: JSONObject, defaultName: String = "Default Layout"): ExamLayoutTemplate {
+        val placementsObj = obj.optJSONObject("labelPlacements")
+        val placements = if (placementsObj != null && placementsObj.length() > 0) {
+            val map = linkedMapOf<ExamLabelId, ExamLabelZone>()
+            val keys = placementsObj.keys()
+            while (keys.hasNext()) {
+                val rk = keys.next()
+                val lId = ExamLabelId.fromRaw(rk) ?: continue
+                val z = ExamLabelZone.fromRaw(placementsObj.optString(rk)) ?: continue
+                map[lId] = z
+            }
+            QuizTemplate.sanitizeLabelPlacements(map)
+        } else {
+            defaultExamLabelPlacements()
+        }
+        val omrCfg = obj.optJSONObject("omrFieldConfig")
+            ?.let { JsonMapCodec.decodeOmrFieldConfigObj(it) }
+            ?: OmrFieldConfig()
+        return ExamLayoutTemplate(
+            id = obj.optString("id", "").trim().ifBlank { UUID.randomUUID().toString() },
+            name = obj.optString("name", defaultName).trim().take(60).ifBlank { defaultName },
+            examPageCount = obj.optInt("examPageCount", 0).coerceIn(0, 12),
+            examColumnCount = obj.optInt("examColumnCount", 2).coerceIn(1, 3),
+            omrWidthCm = obj.optDouble("omrWidthCm", 8.5).toFloat().coerceIn(8.0f, 9.5f),
+            omrPlacement = OmrBoxPlacement.fromRaw(obj.optString("omrPlacement", OmrBoxPlacement.TOP_RIGHT.name)).name,
+            labelPlacements = placements,
+            omrFieldConfig = omrCfg,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+    }
+
+    private fun handleSetDefaultLayout(rawBody: String): HttpResponse {
+        return try {
+            val obj = JSONObject(rawBody)
+            val layout = parseLayoutTemplateFromJson(obj, "Default Layout").copy(id = "default")
+            val current = readSettings()
+            val updated = current.copy(defaultLayout = layout)
+            fallbackSettings = updated
+            appContext?.getSharedPreferences("optigrade_prefs", Context.MODE_PRIVATE)
+                ?.edit()
+                ?.putString("pref_default_exam_layout", JsonMapCodec.encodeExamLayoutTemplate(layout))
+                ?.apply()
+            jsonResponse(200, "OK", settingsToJsonObj(updated).toString())
+        } catch (e: Exception) {
+            jsonResponse(400, "Bad Request", JSONObject().put("error", e.message ?: "Invalid layout JSON").toString())
+        }
+    }
+
+    private fun handleClearDefaultLayout(): HttpResponse {
+        val current = readSettings()
+        val updated = current.copy(defaultLayout = null)
+        fallbackSettings = updated
+        appContext?.getSharedPreferences("optigrade_prefs", Context.MODE_PRIVATE)
+            ?.edit()
+            ?.remove("pref_default_exam_layout")
+            ?.apply()
+        return jsonResponse(200, "OK", settingsToJsonObj(updated).toString())
+    }
+
+    private fun handleSaveLayoutTemplate(rawBody: String): HttpResponse {
+        return try {
+            val obj = JSONObject(rawBody)
+            val tpl = parseLayoutTemplateFromJson(obj, "Layout Template")
+            val alsoSetDefault = obj.optBoolean("setAsDefault", false)
+            val current = readSettings()
+            val existing = current.savedLayoutTemplates.filterNot {
+                it.id == tpl.id || it.name.equals(tpl.name, ignoreCase = true)
+            }
+            val nextList = (listOf(tpl) + existing).take(24)
+            val nextDefault = if (alsoSetDefault) tpl.copy(id = "default") else current.defaultLayout
+            val updated = current.copy(savedLayoutTemplates = nextList, defaultLayout = nextDefault)
+            fallbackSettings = updated
+            val editor = appContext?.getSharedPreferences("optigrade_prefs", Context.MODE_PRIVATE)?.edit()
+            if (editor != null) {
+                editor.putString("pref_saved_layout_templates", JsonMapCodec.encodeExamLayoutTemplateList(nextList))
+                if (alsoSetDefault && nextDefault != null) {
+                    editor.putString("pref_default_exam_layout", JsonMapCodec.encodeExamLayoutTemplate(nextDefault))
+                }
+                editor.apply()
+            }
+            jsonResponse(201, "Created", settingsToJsonObj(updated).toString())
+        } catch (e: Exception) {
+            jsonResponse(400, "Bad Request", JSONObject().put("error", e.message ?: "Invalid template JSON").toString())
+        }
+    }
+
+    private fun handleDeleteLayoutTemplate(templateId: String): HttpResponse {
+        val current = readSettings()
+        val nextList = current.savedLayoutTemplates.filterNot { it.id == templateId }
+        val updated = current.copy(savedLayoutTemplates = nextList)
+        fallbackSettings = updated
+        appContext?.getSharedPreferences("optigrade_prefs", Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putString("pref_saved_layout_templates", JsonMapCodec.encodeExamLayoutTemplateList(nextList))
+            ?.apply()
+        return jsonResponse(200, "OK", settingsToJsonObj(updated).toString())
+    }
+
+    private suspend fun handleApplyLayoutToAll(rawBody: String): HttpResponse {
+        return try {
+            val obj = JSONObject(rawBody)
+            val layout = parseLayoutTemplateFromJson(obj, "Applied Layout")
+            val allQuizzes = repository.getAllQuizzesOnce()
+            var updatedCount = 0
+            for (q in allQuizzes) {
+                if (repository.updateQuiz(q.applyingLayout(layout)).isSuccess) {
+                    updatedCount++
+                }
+            }
+            jsonResponse(200, "OK", JSONObject().put("updatedCount", updatedCount).toString())
+        } catch (e: Exception) {
+            jsonResponse(400, "Bad Request", JSONObject().put("error", e.message ?: "Invalid layout JSON").toString())
+        }
     }
 
     private fun handleUpdateSettings(rawBody: String): HttpResponse {
@@ -496,7 +660,11 @@ class MobileHostServer(
         )
     }
 
-    private suspend fun handleCreateOrUpdateQuiz(existingId: String?, rawBody: String): HttpResponse {
+    private suspend fun handleCreateOrUpdateQuiz(
+        existingId: String?,
+        rawBody: String,
+        setAsDefaultQuery: Boolean = false
+    ): HttpResponse {
         return try {
             val existingQuiz = if (!existingId.isNullOrBlank()) {
                 repository.getQuizById(existingId)
@@ -616,12 +784,24 @@ class MobileHostServer(
             )
             val parsedTextKeys = QuizTemplate.sanitizeTextAnswerKeys(rawTextKeys, qCount, cleanedTypes)
             val parsedContents = QuizTemplate.sanitizeQuestionContents(rawContents, qCount)
-            val examPageCount = obj.optInt("examPageCount", existingQuiz?.examPageCount ?: 0).coerceIn(0, 12)
-            val examColumnCount = obj.optInt("examColumnCount", existingQuiz?.examColumnCount ?: 1).coerceIn(1, 3)
-            val omrWidthCm = obj.optDouble("omrWidthCm", existingQuiz?.omrWidthCm?.toDouble() ?: 8.5)
-                .toFloat().coerceIn(8.0f, 9.0f)
+            val defaultLayout = defaults.defaultLayout
+            val examPageCount = obj.optInt(
+                "examPageCount",
+                existingQuiz?.examPageCount ?: defaultLayout?.examPageCount ?: 0
+            ).coerceIn(0, 12)
+            val examColumnCount = obj.optInt(
+                "examColumnCount",
+                existingQuiz?.examColumnCount ?: defaultLayout?.examColumnCount ?: 1
+            ).coerceIn(1, 3)
+            val omrWidthCm = obj.optDouble(
+                "omrWidthCm",
+                existingQuiz?.omrWidthCm?.toDouble() ?: defaultLayout?.omrWidthCm?.toDouble() ?: 8.5
+            ).toFloat().coerceIn(8.0f, 9.5f)
             val omrPlacement = OmrBoxPlacement.fromRaw(
-                obj.optString("omrPlacement", existingQuiz?.omrPlacement ?: OmrBoxPlacement.TOP_RIGHT.name)
+                obj.optString(
+                    "omrPlacement",
+                    existingQuiz?.omrPlacement ?: defaultLayout?.omrPlacement ?: OmrBoxPlacement.TOP_RIGHT.name
+                )
             ).name
             val rawPlacementsObj = obj.optJSONObject("labelPlacements")
             val parsedPlacements = if (rawPlacementsObj != null && rawPlacementsObj.length() > 0) {
@@ -635,17 +815,18 @@ class MobileHostServer(
                 }
                 QuizTemplate.sanitizeLabelPlacements(map)
             } else {
-                existingQuiz?.labelPlacements ?: defaultExamLabelPlacements()
+                existingQuiz?.labelPlacements ?: defaultLayout?.labelPlacements ?: defaultExamLabelPlacements()
             }
 
             val rawOmrFieldsObj = obj.optJSONObject("omrFieldConfig")
-            val baseOmrCfg = existingQuiz?.effectiveOmrFieldConfig() ?: OmrFieldConfig()
+            val baseOmrCfg = existingQuiz?.effectiveOmrFieldConfig() ?: defaultLayout?.omrFieldConfig ?: OmrFieldConfig()
             val omrFieldCfg = if (rawOmrFieldsObj != null) {
                 OmrFieldConfig(
                     showTitle = rawOmrFieldsObj.optBoolean("showTitle", baseOmrCfg.showTitle),
                     showSchoolName = rawOmrFieldsObj.optBoolean("showSchoolName", baseOmrCfg.showSchoolName),
                     showCode = rawOmrFieldsObj.optBoolean("showCode", baseOmrCfg.showCode),
                     showSubject = rawOmrFieldsObj.optBoolean("showSubject", baseOmrCfg.showSubject),
+                    showCurriculum = rawOmrFieldsObj.optBoolean("showCurriculum", baseOmrCfg.showCurriculum),
                     showExamTime = rawOmrFieldsObj.optBoolean("showExamTime", baseOmrCfg.showExamTime),
                     showQuestionSummary = rawOmrFieldsObj.optBoolean("showQuestionSummary", baseOmrCfg.showQuestionSummary),
                     showStudentName = rawOmrFieldsObj.optBoolean("showStudentName", baseOmrCfg.showStudentName),
@@ -687,10 +868,23 @@ class MobileHostServer(
                 omrWidthCm = omrWidthCm,
                 omrPlacement = omrPlacement
             ).withOmrFieldConfig(omrFieldCfg)
+
+            val shouldSetDefault = setAsDefaultQuery || obj.optBoolean("setAsDefault", false)
+            fun persistDefaultLayoutIfRequested(saved: QuizTemplate) {
+                if (!shouldSetDefault) return
+                val def = saved.toLayoutTemplate(id = "default", name = "Default Layout")
+                fallbackSettings = fallbackSettings.copy(defaultLayout = def)
+                appContext?.getSharedPreferences("optigrade_prefs", Context.MODE_PRIVATE)
+                    ?.edit()
+                    ?.putString("pref_default_exam_layout", JsonMapCodec.encodeExamLayoutTemplate(def))
+                    ?.apply()
+            }
+
             if (existingQuiz == null) {
                 repository.saveQuiz(template).fold(
                     onSuccess = { newId ->
                         val created = repository.getQuizById(newId) ?: template.copy(id = newId)
+                        persistDefaultLayoutIfRequested(created)
                         jsonResponse(201, "Created", quizToJsonObj(created).toString())
                     },
                     onFailure = { err ->
@@ -701,6 +895,7 @@ class MobileHostServer(
                 repository.updateQuiz(template).fold(
                     onSuccess = {
                         val updated = repository.getQuizById(existingQuiz.id) ?: template
+                        persistDefaultLayoutIfRequested(updated)
                         jsonResponse(200, "OK", quizToJsonObj(updated).toString())
                     },
                     onFailure = { err ->
@@ -744,7 +939,14 @@ class MobileHostServer(
                 jsonResponse(200, "OK", JSONObject().put("prompt", prompt).toString())
             }
             "template.png" -> {
-                val bytes = TemplateExporter.renderSheetPngBytes(quiz)
+                val settings = readSettings()
+                val bytes = TemplateExporter.renderSheetPngBytes(
+                    quiz = quiz,
+                    fallbackSchoolName = settings.schoolName,
+                    fallbackSubject = settings.defaultSubject,
+                    fallbackExamTime = settings.examTime,
+                    arabicNumeralStyle = settings.arabicNumeralStyle
+                )
                 HttpResponse(
                     statusCode = 200,
                     statusText = "OK",
@@ -756,7 +958,14 @@ class MobileHostServer(
                 )
             }
             "template.pdf" -> {
-                val bytes = TemplateExporter.renderSheetPdfBytes(quiz)
+                val settings = readSettings()
+                val bytes = TemplateExporter.renderSheetPdfBytes(
+                    quiz = quiz,
+                    fallbackSchoolName = settings.schoolName,
+                    fallbackSubject = settings.defaultSubject,
+                    fallbackExamTime = settings.examTime,
+                    arabicNumeralStyle = settings.arabicNumeralStyle
+                )
                 HttpResponse(
                     statusCode = 200,
                     statusText = "OK",
@@ -778,7 +987,8 @@ class MobileHostServer(
                     fallbackExamTime = settings.examTime,
                     includeOmrSheetPage = includeOmr,
                     includeAnswerKeyPage = includeKey,
-                    arabicNumeralStyle = settings.arabicNumeralStyle
+                    arabicNumeralStyle = settings.arabicNumeralStyle,
+                    fallbackCurriculum = settings.defaultCurriculum
                 )
                 HttpResponse(
                     statusCode = 200,
@@ -1126,6 +1336,7 @@ class MobileHostServer(
             put("showSchoolName", omrCfg.showSchoolName)
             put("showCode", omrCfg.showCode)
             put("showSubject", omrCfg.showSubject)
+            put("showCurriculum", omrCfg.showCurriculum)
             put("showExamTime", omrCfg.showExamTime)
             put("showQuestionSummary", omrCfg.showQuestionSummary)
             put("showStudentName", omrCfg.showStudentName)

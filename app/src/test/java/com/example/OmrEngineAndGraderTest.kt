@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.analytics.AnalyticsCalculator
+import com.example.data.local.JsonMapCodec
 import com.example.data.local.LocalOptiGradeRepository
 import com.example.data.local.OptiGradeDatabase
 import com.example.data.model.ArabicNumeralStyle
@@ -11,12 +12,14 @@ import com.example.data.model.CUSTOM_QUESTION_TYPE_PREFIX
 import com.example.data.model.CustomQuestionType
 import com.example.data.model.ExamLabelId
 import com.example.data.model.ExamLabelZone
+import com.example.data.model.ExamLayoutTemplate
 import com.example.data.model.ExamQuestionContent
 import com.example.data.model.OmrBoxPlacement
 import com.example.data.model.OmrFieldConfig
 import com.example.data.model.QuestionType
 import com.example.data.model.QuizTemplate
 import com.example.data.model.ScoringMode
+import com.example.data.model.defaultExamLabelPlacements
 import com.example.i18n.ArStrings
 import com.example.i18n.buildArabicStrings
 import com.example.i18n.formatArabicNumerals
@@ -1820,6 +1823,7 @@ class OmrEngineAndGraderTest {
             showStudentName = true,
             showStudentId = false,
             showScoreBox = true,
+            showCurriculum = true,
             showColumnHeaders = true,
             showQuestionNumbers = true,
             showBubbleLetters = true,
@@ -2243,6 +2247,551 @@ class OmrEngineAndGraderTest {
             }!!
             assertEquals(3, analytics.totalStudents)
             assertTrue(analytics.highestPercentage >= 99.0)
+        } finally {
+            collectors.forEach { it.cancel() }
+            server.stop()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `arabic exam places option keys on the right of option text in pdf bitmap and docx`() {
+        fun countDarkPixelsInVerticalBand(bmp: Bitmap, xStartFrac: Float, xEndFrac: Float, yStartFrac: Float, yEndFrac: Float): Int {
+            val x0 = (bmp.width * xStartFrac).toInt().coerceIn(0, bmp.width - 1)
+            val x1 = (bmp.width * xEndFrac).toInt().coerceIn(x0 + 1, bmp.width)
+            val y0 = (bmp.height * yStartFrac).toInt().coerceIn(0, bmp.height - 1)
+            val y1 = (bmp.height * yEndFrac).toInt().coerceIn(y0 + 1, bmp.height)
+            var dark = 0
+            for (y in y0 until y1) {
+                for (x in x0 until x1) {
+                    val px = bmp.getPixel(x, y)
+                    val lum = (Color.red(px) + Color.green(px) + Color.blue(px)) / 3
+                    if (lum < 140) dark++
+                }
+            }
+            return dark
+        }
+
+        val arQuiz = QuizTemplate(
+            id = "ar_rtl_opts_1",
+            title = "الفرض الأول",
+            schoolName = "ثانوية النور",
+            subject = "معلوماتية",
+            examTime = "ساعة واحدة",
+            questionCount = 2L,
+            choicesPerQuestion = 3L,
+            columnsCount = 1L,
+            examColumnCount = 1,
+            templateCode = "QG-1122",
+            questionTypes = mapOf(
+                "1" to QuestionType.MULTI_CHOICE_3.name,
+                "2" to QuestionType.YES_NO.name
+            ),
+            answerKey = mapOf(
+                "1" to listOf("A"),
+                "2" to listOf("Y")
+            ),
+            questionContents = mapOf(
+                "1" to ExamQuestionContent(
+                    prompt = "ما هو مفهوم Data و Data Science في الحاسوب؟",
+                    optionTexts = mapOf(
+                        "A" to "الذاكرة الحية (RAM)",
+                        "B" to "تخزين Data Storage السحابي",
+                        "C" to "Windows 11"
+                    )
+                ),
+                "2" to ExamQuestionContent(
+                    prompt = "الشاشة اللمسية وحدة إدخال وإخراج."
+                )
+            )
+        )
+
+        val arPages = TemplateExporter.renderExamDocumentPages(
+            quiz = arQuiz,
+            includeOmrSheetPage = false,
+            includeAnswerKeyPage = false,
+            pageWidth = 700
+        )
+        assertEquals(1, arPages.size)
+        val arBmp = arPages.first()
+        // In Arabic RTL layout, bubbles sit in the right margin [0.910..0.940] while left bubble zone [0.065..0.088] is blank
+        val arRightDark = countDarkPixelsInVerticalBand(arBmp, 0.910f, 0.940f, 0.22f, 0.45f)
+        val arLeftDark = countDarkPixelsInVerticalBand(arBmp, 0.065f, 0.088f, 0.22f, 0.45f)
+        assertTrue("Arabic exam must draw option key circles on the right side (right=$arRightDark, left=$arLeftDark)", arRightDark > 30)
+        assertEquals("Arabic exam must not draw option key circles on the far left", 0, arLeftDark)
+
+        // Contrast with English LTR exam: circles must stay on the left side [0.065..0.088]
+        val enQuiz = QuizTemplate(
+            id = "en_ltr_opts_1",
+            title = "First Exam",
+            schoolName = "Horizon High",
+            subject = "Computer Science",
+            examTime = "1 hour",
+            questionCount = 1L,
+            choicesPerQuestion = 3L,
+            columnsCount = 1L,
+            examColumnCount = 1,
+            templateCode = "QG-1123",
+            questionTypes = mapOf("1" to QuestionType.MULTI_CHOICE_3.name),
+            answerKey = mapOf("1" to listOf("A")),
+            questionContents = mapOf(
+                "1" to ExamQuestionContent(
+                    prompt = "Which one is an operating system?",
+                    optionTexts = mapOf("A" to "Ubuntu", "B" to "Word", "C" to "Excel")
+                )
+            )
+        )
+        val enPages = TemplateExporter.renderExamDocumentPages(
+            quiz = enQuiz,
+            includeOmrSheetPage = false,
+            includeAnswerKeyPage = false,
+            pageWidth = 700
+        )
+        val enBmp = enPages.first()
+        val enLeftDark = countDarkPixelsInVerticalBand(enBmp, 0.065f, 0.088f, 0.22f, 0.45f)
+        val enRightDark = countDarkPixelsInVerticalBand(enBmp, 0.910f, 0.940f, 0.22f, 0.45f)
+        assertTrue("English exam must draw option key circles on the left side (left=$enLeftDark)", enLeftDark > 15)
+        assertEquals("English exam must not draw option key circles on the far right", 0, enRightDark)
+
+        // Verify splitBidiRuns keeps English terms as LTR runs (isRtl = false) inside Arabic text
+        val mixedRuns = WordDocxExporter.splitBidiRuns("ما هو مفهوم Data و Data Science في C++؟")
+        assertEquals(
+            listOf(
+                "ما هو مفهوم " to true,
+                "Data" to false,
+                " و " to true,
+                "Data Science" to false,
+                " في " to true,
+                "C++" to false,
+                "؟" to true
+            ),
+            mixedRuns
+        )
+
+        // Verify Arabic Word DOCX places option key run before option text run inside <w:bidi/> right-aligned paragraph
+        // and never places <w:rtl/> on English runs like "Data", "Data Storage", "RAM", or "QG-1122"
+        val arDocxBytes = WordDocxExporter.renderExamDocxBytes(
+            quiz = arQuiz,
+            includeOmrSheetImage = false,
+            includeAnswerKeyPage = false
+        )
+        var docXml = ""
+        ZipInputStream(ByteArrayInputStream(arDocxBytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (entry.name == "word/document.xml") {
+                    docXml = zis.readBytes().toString(Charsets.UTF_8)
+                }
+                entry = zis.nextEntry
+            }
+        }
+        assertTrue(docXml.contains("&#x200E;(A)&#x200E;&#x200F;"))
+        assertTrue(docXml.contains("&#x200E;(B)&#x200E;&#x200F;"))
+        assertTrue(docXml.contains("&#x200E;(Y)&#x200E;&#x200F;"))
+        assertTrue(docXml.contains("Windows 11"))
+        val rtlRunRegex = Regex("""<w:r><w:rPr><w:rtl/>.*?</w:rPr><w:t[^>]*>(.*?)</w:t></w:r>""")
+        val rtlRunTexts = rtlRunRegex.findAll(docXml).map { it.groupValues[1] }.toList()
+        assertTrue("Expected Arabic RTL runs", rtlRunTexts.any { it.contains("مفهوم") })
+        assertTrue("English 'Data' must NOT be inside a <w:rtl/> run", rtlRunTexts.none { it.contains("Data") })
+        assertTrue("English 'RAM' must NOT be inside a <w:rtl/> run", rtlRunTexts.none { it.contains("RAM") })
+        assertTrue("Template code 'QG-1122' must NOT be inside a <w:rtl/> run", rtlRunTexts.none { it.contains("QG-1122") })
+        assertTrue(docXml.contains(""">Data</w:t>"""))
+        assertTrue(docXml.contains(""">Data Science</w:t>"""))
+        assertTrue(docXml.contains(""">Data Storage</w:t>"""))
+        assertTrue(docXml.contains(""">RAM</w:t>"""))
+    }
+
+    @Test
+    fun `arabic omr header places name and id on right side while preserving scan accuracy`() {
+        fun countVeryDarkTextPixelsInFrameBand(
+            bmp: Bitmap,
+            spec: SheetSpec,
+            uStart: Float,
+            uEnd: Float,
+            vStart: Float,
+            vEnd: Float
+        ): Int {
+            val dims = spec.stripDimensionsCm
+            val marginX = bmp.width * (dims.marginCm / dims.totalWidthCm)
+            val marginY = bmp.height * (dims.marginCm / dims.totalHeightCm)
+            val fw = bmp.width - 2f * marginX
+            val fh = bmp.height - 2f * marginY
+            val x0 = (marginX + uStart * fw).toInt().coerceIn(0, bmp.width - 1)
+            val x1 = (marginX + uEnd * fw).toInt().coerceIn(x0 + 1, bmp.width)
+            val y0 = (marginY + vStart * fh).toInt().coerceIn(0, bmp.height - 1)
+            val y1 = (marginY + vEnd * fh).toInt().coerceIn(y0 + 1, bmp.height)
+            var dark = 0
+            for (y in y0 until y1) {
+                for (x in x0 until x1) {
+                    val px = bmp.getPixel(x, y)
+                    val lum = (Color.red(px) + Color.green(px) + Color.blue(px)) / 3
+                    if (lum < 85) dark++
+                }
+            }
+            return dark
+        }
+
+        val onlyNameIdCfg = OmrFieldConfig(
+            showTitle = false,
+            showSchoolName = false,
+            showCode = false,
+            showSubject = false,
+            showExamTime = false,
+            showQuestionSummary = false,
+            showStudentName = true,
+            showStudentId = true,
+            showScoreBox = false,
+            showColumnHeaders = false
+        )
+
+        val arNameIdQuiz = QuizTemplate(
+            id = "ar_omr_hdr_1",
+            title = "الفرض الأول",
+            schoolName = "ثانوية النور",
+            subject = "معلوماتية",
+            questionCount = 5L,
+            choicesPerQuestion = 4L,
+            columnsCount = 1L,
+            templateCode = "QG-3344",
+            omrFieldConfig = onlyNameIdCfg,
+            answerKey = mapOf("1" to listOf("A"), "2" to listOf("B"))
+        )
+        val arSpec = SheetSpec.fromQuiz(arNameIdQuiz)
+        assertTrue(arSpec.hasArabicContent)
+        val arBmp = TemplateExporter.renderSheetPngBitmap(arNameIdQuiz, widthPx = 1004)
+        val arLeftInk = countVeryDarkTextPixelsInFrameBand(
+            arBmp, arSpec, 0.065f, 0.28f, 0.015f, arSpec.headerBottomV - 0.015f
+        )
+        val arRightInk = countVeryDarkTextPixelsInFrameBand(
+            arBmp, arSpec, 0.72f, 0.935f, 0.015f, arSpec.headerBottomV - 0.015f
+        )
+        assertTrue("Arabic OMR header must draw Name/ID labels on the right (right=$arRightInk, left=$arLeftInk)", arRightInk > 25)
+        assertEquals("Arabic OMR header must not draw Name/ID labels on the left", 0, arLeftInk)
+
+        val enNameIdQuiz = QuizTemplate(
+            id = "en_omr_hdr_1",
+            title = "First Exam",
+            schoolName = "Horizon High",
+            subject = "CS",
+            questionCount = 5L,
+            choicesPerQuestion = 4L,
+            columnsCount = 1L,
+            templateCode = "QG-3345",
+            omrFieldConfig = onlyNameIdCfg,
+            answerKey = mapOf("1" to listOf("A"), "2" to listOf("B"))
+        )
+        val enSpec = SheetSpec.fromQuiz(enNameIdQuiz)
+        val enBmp = TemplateExporter.renderSheetPngBitmap(enNameIdQuiz, widthPx = 1004)
+        val enLeftInk = countVeryDarkTextPixelsInFrameBand(
+            enBmp, enSpec, 0.065f, 0.28f, 0.015f, enSpec.headerBottomV - 0.015f
+        )
+        val enRightInk = countVeryDarkTextPixelsInFrameBand(
+            enBmp, enSpec, 0.72f, 0.935f, 0.015f, enSpec.headerBottomV - 0.015f
+        )
+        assertTrue("English OMR header must draw Name/ID labels on the left (left=$enLeftInk, right=$enRightInk)", enLeftInk > 25)
+        assertEquals("English OMR header must not draw Name/ID labels on the right", 0, enRightInk)
+
+        // End-to-end scan verification on a full Arabic RTL OMR sheet
+        val fullArQuiz = QuizTemplate(
+            id = "ar_omr_scan_1",
+            title = "الفرض الأول",
+            schoolName = "ثانوية النور",
+            subject = "معلوماتية",
+            examTime = "ساعة واحدة",
+            questionCount = 10L,
+            choicesPerQuestion = 4L,
+            columnsCount = 1L,
+            templateCode = "QG-5577",
+            omrFieldConfig = OmrFieldConfig(showScoreBox = true),
+            answerKey = (1..10).associate { q ->
+                q.toString() to listOf(listOf("A", "B", "C", "D")[(q - 1) % 4])
+            }
+        )
+        val studentMarks = (1..10).associateWith { q ->
+            listOf(listOf("A", "B", "C", "D")[(q - 1) % 4])
+        }
+        val simulatedPhoto = TemplateExporter.renderSimulatedFilledSheetBitmap(
+            quiz = fullArQuiz,
+            studentAnswers = studentMarks,
+            tiltDegrees = 3.0f,
+            addLightingGradient = true
+        )
+        val scanResult = OmrScannerEngine.scanBitmap(simulatedPhoto, SheetSpec.fromQuiz(fullArQuiz))
+        assertEquals(ScanStatus.LOCKED_AND_GRADED, scanResult.status)
+        val graded = OmrGrader.grade(fullArQuiz, scanResult.detectedAnswers)
+        assertEquals(10, graded.correctCount)
+    }
+
+    @Test
+    fun `omr field toggles hide disabled header sections and host portal exposes customization controls`() {
+        val hiddenCfg = OmrFieldConfig(
+            showTitle = false,
+            showSchoolName = false,
+            showCode = false,
+            showSubject = false,
+            showExamTime = false,
+            showQuestionSummary = false,
+            showStudentName = false,
+            showStudentId = false,
+            showScoreBox = false,
+            showColumnHeaders = false
+        )
+        val quiz = QuizTemplate(
+            id = "omr_hidden_hdr_1",
+            title = "Hidden Header Test",
+            schoolName = "Hidden School",
+            subject = "Math",
+            examTime = "60 min",
+            questionCount = 5L,
+            choicesPerQuestion = 4L,
+            columnsCount = 1L,
+            templateCode = "QG-9900",
+            omrFieldConfig = hiddenCfg,
+            questionContents = mapOf(
+                "1" to ExamQuestionContent(prompt = "سؤال تجريبي باللغة العربية")
+            ),
+            answerKey = mapOf("1" to listOf("A"))
+        )
+        val spec = SheetSpec.fromQuiz(
+            quiz = quiz,
+            fallbackSchoolName = "Fallback School",
+            fallbackSubject = "Fallback Sub",
+            fallbackExamTime = "1 hour",
+            arabicNumeralStyle = ArabicNumeralStyle.WESTERN
+        )
+        assertTrue("Arabic question content should enable RTL spec detection", spec.hasArabicContent)
+
+        val bmp = TemplateExporter.renderSheetPngBitmap(quiz, widthPx = 900)
+        val dims = spec.stripDimensionsCm
+        val marginX = bmp.width * (dims.marginCm / dims.totalWidthCm)
+        val marginY = bmp.height * (dims.marginCm / dims.totalHeightCm)
+        val fw = bmp.width - 2f * marginX
+        val fh = bmp.height - 2f * marginY
+        val x0 = (marginX + 0.062f * fw).toInt().coerceIn(0, bmp.width - 1)
+        val x1 = (marginX + 0.938f * fw).toInt().coerceIn(x0 + 1, bmp.width)
+        val y0 = (marginY + 0.012f * fh).toInt().coerceIn(0, bmp.height - 1)
+        val y1 = (marginY + (spec.headerBottomV - 0.008f) * fh).toInt().coerceIn(y0 + 1, bmp.height)
+        var darkPixels = 0
+        for (y in y0 until y1) {
+            for (x in x0 until x1) {
+                val px = bmp.getPixel(x, y)
+                val lum = (Color.red(px) + Color.green(px) + Color.blue(px)) / 3
+                if (lum < 140) darkPixels++
+            }
+        }
+        assertEquals("Disabled OMR header fields must leave interior header area blank", 0, darkPixels)
+
+        val html = com.example.server.HostPortalHtml.PORTAL_HTML
+        assertTrue(html.contains("id=\"omrShowSchool\""))
+        assertTrue(html.contains("id=\"omrShowSubject\""))
+        assertTrue(html.contains("id=\"omrShowTime\""))
+        assertTrue(html.contains("id=\"omrShowStudentName\""))
+        assertTrue(html.contains("id=\"omrShowStudentId\""))
+        assertTrue(html.contains("id=\"omrShowScoreBox\""))
+        assertTrue(html.contains("id=\"omrShowCurriculum\""))
+        assertTrue(html.contains("id=\"chkSaveLayoutDefault\""))
+        assertTrue(html.contains("applyOmrPreset("))
+        assertTrue(html.contains("onOmrFieldChanged()"))
+        assertTrue(html.contains("9.5"))
+    }
+
+    @Test
+    fun `word docx omits curriculum by default and renders customized header grid labels`() {
+        val customPlacements = linkedMapOf(
+            ExamLabelId.SCHOOL_NAME to ExamLabelZone.HEADER_TOP_RIGHT,
+            ExamLabelId.EXAM_TITLE to ExamLabelZone.HEADER_TOP_CENTER,
+            ExamLabelId.TEMPLATE_CODE to ExamLabelZone.HEADER_TOP_LEFT,
+            ExamLabelId.SUBJECT to ExamLabelZone.HEADER_MID_RIGHT,
+            ExamLabelId.EXAM_TIME to ExamLabelZone.HEADER_MID_LEFT,
+            ExamLabelId.SCORE_BOX to ExamLabelZone.HEADER_MID_CENTER,
+            ExamLabelId.STUDENT_NAME to ExamLabelZone.HEADER_BOT_RIGHT,
+            ExamLabelId.STUDENT_ID to ExamLabelZone.HEADER_BOT_LEFT,
+            ExamLabelId.PAGE_NUMBER to ExamLabelZone.FOOTER_LEFT
+        )
+        val arQuiz = QuizTemplate(
+            id = "docx_default_curr_off",
+            title = "الفرض الثاني",
+            schoolName = "ثانوية الشهداء",
+            subject = "الرياضيات",
+            curriculum = "المنهاج الجزائري",
+            examTime = "1.5 hours",
+            questionCount = 2L,
+            choicesPerQuestion = 3L,
+            templateCode = "QG-7788",
+            labelPlacements = customPlacements,
+            omrFieldConfig = OmrFieldConfig(
+                showScoreBox = true,
+                showCurriculum = false,
+                customNameLabel = "المترشح"
+            ),
+            questionContents = mapOf(
+                "1" to ExamQuestionContent(
+                    prompt = "احسب قيمة X",
+                    optionTexts = mapOf("A" to "1", "B" to "2", "C" to "3")
+                )
+            ),
+            answerKey = mapOf("1" to listOf("B"), "2" to listOf("A"))
+        )
+
+        val bytes = WordDocxExporter.renderExamDocxBytes(
+            quiz = arQuiz,
+            includeOmrSheetImage = false,
+            includeAnswerKeyPage = false
+        )
+        var docXml = ""
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (entry.name == "word/document.xml") {
+                    docXml = zis.readBytes().toString(Charsets.UTF_8)
+                }
+                entry = zis.nextEntry
+            }
+        }
+        assertTrue("Word DOCX must omit 'المنهج:' by default when showCurriculum=false", !docXml.contains("المنهج:"))
+        assertTrue("Word DOCX must omit 'المنهاج الجزائري' when showCurriculum=false", !docXml.contains("المنهاج الجزائري"))
+        assertTrue(docXml.contains("ثانوية الشهداء"))
+        assertTrue(docXml.contains("الرياضيات"))
+        assertTrue(docXml.contains("ساعة ونصف"))
+        assertTrue(docXml.contains("المترشح:"))
+        assertTrue(docXml.contains("الفرض الثاني"))
+
+        // Also verify TemplateExporter PDF/bitmap exam document respects omrFieldConfig without error
+        val hiddenTitleCfg = OmrFieldConfig(
+            showTitle = false,
+            showSchoolName = true,
+            showSubject = true,
+            showExamTime = false,
+            showCurriculum = false,
+            customNameLabel = "Candidate Name"
+        )
+        val enQuiz = QuizTemplate(
+            id = "pdf_cfg_test",
+            title = "Hidden Title Exam",
+            schoolName = "Alpha High",
+            subject = "Physics",
+            curriculum = "Hidden Curriculum",
+            examTime = "2 hours",
+            questionCount = 2L,
+            choicesPerQuestion = 4L,
+            templateCode = "PHY-101",
+            omrFieldConfig = hiddenTitleCfg,
+            questionContents = mapOf("1" to ExamQuestionContent("What is F=ma?")),
+            answerKey = mapOf("1" to listOf("A"), "2" to listOf("B"))
+        )
+        val pages = TemplateExporter.renderExamDocumentPages(
+            quiz = enQuiz,
+            includeOmrSheetPage = false,
+            includeAnswerKeyPage = false,
+            fallbackCurriculum = "Default Fallback Curriculum",
+            pageWidth = 650
+        )
+        assertEquals(1, pages.size)
+        assertTrue(pages[0].width == 650)
+    }
+
+    @Test
+    fun `reusable layout templates and default upcoming layout persist across viewModel room and host server`(): Unit = runWithMainDispatcher {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("optigrade_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = LocalOptiGradeRepository(db.optiGradeDao())
+        val server = MobileHostServer(repo, context)
+        val vm = OptiGradeViewModel(context, repo, server)
+        val collectors = listOf(launch(Dispatchers.Main) { vm.quizzesState.collect {} })
+
+        try {
+            val customPlacements = defaultExamLabelPlacements(rtl = true).toMutableMap().apply {
+                this[ExamLabelId.SCHOOL_NAME] = ExamLabelZone.HEADER_TOP_CENTER
+            }
+            val customCfg = OmrFieldConfig(
+                showSchoolName = true,
+                showSubject = true,
+                showExamTime = false,
+                showScoreBox = true,
+                showCurriculum = false,
+                customNameLabel = "Student Full Name"
+            )
+            val baseQuiz = QuizTemplate(
+                title = "Exam One",
+                questionCount = 5L,
+                choicesPerQuestion = 4L,
+                examPageCount = 2,
+                examColumnCount = 2,
+                omrWidthCm = 9.5f,
+                omrPlacement = OmrBoxPlacement.BOTTOM_LEFT.name,
+                labelPlacements = customPlacements,
+                omrFieldConfig = customCfg,
+                answerKey = (1..5).associate { it.toString() to listOf("A") }
+            )
+
+            // Codec round-trip verification
+            val encoded = JsonMapCodec.encodeExamLayoutTemplate(baseQuiz.toLayoutTemplate("t1", "Two-Column RTL"))
+            val decoded = JsonMapCodec.decodeExamLayoutTemplate(encoded)!!
+            assertEquals("Two-Column RTL", decoded.name)
+            assertEquals(9.5f, decoded.omrWidthCm, 0.01f)
+            assertEquals(2, decoded.examColumnCount)
+            assertEquals(OmrBoxPlacement.BOTTOM_LEFT.name, decoded.omrPlacement)
+            assertEquals(ExamLabelZone.HEADER_TOP_CENTER, decoded.labelPlacements[ExamLabelId.SCHOOL_NAME])
+            assertEquals(true, decoded.omrFieldConfig.showScoreBox)
+            assertEquals(false, decoded.omrFieldConfig.showCurriculum)
+
+            // Save layout for Exam One AND set as default for all upcoming exams
+            val savedOneDeferred = CompletableDeferred<QuizTemplate>()
+            vm.saveExamLayout(baseQuiz, setAsDefaultForUpcoming = true) { savedOneDeferred.complete(it) }
+            val savedOne = withTimeout(5000L) { savedOneDeferred.await() }
+            assertEquals(9.5f, savedOne.omrWidthCm, 0.01f)
+            assertNotNull(vm.defaultExamLayout.value)
+            assertEquals(2, vm.defaultExamLayout.value!!.examColumnCount)
+
+            // Save a named reusable layout template
+            vm.saveReusableLayoutTemplate("Compact Physics Layout", savedOne, alsoSetDefault = false)
+            assertEquals(1, vm.savedLayoutTemplates.value.size)
+            assertEquals("Compact Physics Layout", vm.savedLayoutTemplates.value.first().name)
+
+            // Create a second quiz with default layout via server API without explicit layout fields
+            val port = server.start(port = 0, pinEnabled = false).getOrThrow()
+            val createConn = (URL("http://127.0.0.1:$port/api/quizzes").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            val payload = JSONObject().apply {
+                put("title", "Upcoming Exam Two")
+                put("questionCount", 4)
+                put("choicesPerQuestion", 4)
+            }.toString()
+            createConn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            assertEquals(201, createConn.responseCode)
+            val createdResp = JSONObject(createConn.inputStream.bufferedReader().readText())
+            createConn.disconnect()
+
+            val quizTwoId = createdResp.getString("id")
+            val quizTwo = repo.getQuizById(quizTwoId)!!
+            assertEquals(2, quizTwo.examColumnCount)
+            assertEquals(9.5f, quizTwo.omrWidthCm, 0.01f)
+            assertEquals(OmrBoxPlacement.BOTTOM_LEFT.name, quizTwo.omrPlacement)
+            assertEquals(true, quizTwo.effectiveOmrFieldConfig().showScoreBox)
+
+            // Test applying a modified layout to all existing exams via ViewModel
+            val newLayout = decoded.copy(examColumnCount = 1, omrWidthCm = 8.0f)
+            val applyDone = CompletableDeferred<Int>()
+            vm.applyLayoutToAllExams(newLayout) { applyDone.complete(it) }
+            val updatedCount = withTimeout(5000L) { applyDone.await() }
+            assertEquals(2, updatedCount)
+            assertEquals(1, repo.getQuizById(quizTwoId)!!.examColumnCount)
+            assertEquals(8.0f, repo.getQuizById(quizTwoId)!!.omrWidthCm, 0.01f)
+
+            // Test /api/settings exposes defaultLayout and savedLayoutTemplates
+            val settingsConn = (URL("http://127.0.0.1:$port/api/settings").openConnection() as HttpURLConnection)
+            assertEquals(200, settingsConn.responseCode)
+            val settingsJson = JSONObject(settingsConn.inputStream.bufferedReader().readText())
+            settingsConn.disconnect()
+            assertTrue(settingsJson.has("defaultLayout"))
+            assertEquals(1, settingsJson.getJSONArray("savedLayoutTemplates").length())
         } finally {
             collectors.forEach { it.cancel() }
             server.stop()

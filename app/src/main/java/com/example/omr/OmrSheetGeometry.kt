@@ -1,5 +1,6 @@
 package com.example.omr
 
+import com.example.data.model.ArabicNumeralStyle
 import com.example.data.model.QuestionType
 import com.example.data.model.QuizTemplate
 import kotlin.math.ceil
@@ -43,6 +44,8 @@ data class SheetSpec(
     val customNameLabel: String = "",
     val customIdLabel: String = "",
     val customScoreLabel: String = "",
+    val hasArabicContent: Boolean = false,
+    val arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN,
     val questionTypes: Map<Int, QuestionType> = emptyMap(),
     val questionOptions: Map<Int, List<String>> = emptyMap(),
     val gridChoiceColumns: Int = choicesPerQuestion.coerceIn(3, 6),
@@ -79,7 +82,13 @@ data class SheetSpec(
         }
 
     companion object {
-        fun fromQuiz(quiz: QuizTemplate): SheetSpec {
+        fun fromQuiz(
+            quiz: QuizTemplate,
+            fallbackSchoolName: String = "",
+            fallbackSubject: String = "",
+            fallbackExamTime: String = "",
+            arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN
+        ): SheetSpec {
             val qCount = quiz.questionCount.toInt().coerceIn(1, 60)
             val cols = quiz.columnsCount.toInt().coerceIn(1, 3)
             val typesMap = linkedMapOf<Int, QuestionType>()
@@ -107,15 +116,39 @@ data class SheetSpec(
             val hasSubjectRow = cfg.hasAnySubjectBand()
             val studentLines = cfg.studentLineCount()
 
+            val effectiveSchool = quiz.schoolName.ifBlank { fallbackSchoolName }.trim()
+            val effectiveSubject = quiz.subject.ifBlank { fallbackSubject }.trim()
+            val effectiveExamTime = quiz.examTime.ifBlank { fallbackExamTime }.trim()
+            val effectiveTitle = quiz.title.ifBlank { "Quiz" }
+
+            val hasArabic = sequence {
+                yield(effectiveSchool)
+                yield(effectiveTitle)
+                yield(effectiveSubject)
+                yield(quiz.curriculum)
+                yield(effectiveExamTime)
+                yield(cfg.customTitleLabel)
+                yield(cfg.customNameLabel)
+                yield(cfg.customIdLabel)
+                yield(cfg.customScoreLabel)
+                for (q in 1..qCount) {
+                    val c = quiz.questionContents[q.toString()]
+                    if (c != null) {
+                        yield(c.prompt)
+                        yieldAll(c.optionTexts.values)
+                    }
+                }
+            }.any { txt -> txt.any { ch -> ch in '\u0600'..'\u06FF' } }
+
             return SheetSpec(
                 questionCount = qCount,
                 choicesPerQuestion = quiz.choicesPerQuestion.toInt().coerceIn(3, 5),
                 columnsCount = cols,
                 templateCode = quiz.templateCode.ifBlank { "QG-1001" },
-                title = quiz.title.ifBlank { "Quiz" },
-                subject = quiz.subject,
-                schoolName = quiz.schoolName,
-                examTime = quiz.examTime,
+                title = effectiveTitle,
+                subject = effectiveSubject,
+                schoolName = effectiveSchool,
+                examTime = effectiveExamTime,
                 showTitle = cfg.showTitle,
                 showSubject = cfg.showSubject,
                 showStudentInfo = studentLines > 0,
@@ -133,6 +166,8 @@ data class SheetSpec(
                 customNameLabel = cfg.customNameLabel,
                 customIdLabel = cfg.customIdLabel,
                 customScoreLabel = cfg.customScoreLabel,
+                hasArabicContent = hasArabic,
+                arabicNumeralStyle = arabicNumeralStyle,
                 questionTypes = typesMap,
                 questionOptions = optionsMap,
                 gridChoiceColumns = gridCols,

@@ -53,8 +53,21 @@ object TemplateExporter {
     private const val ROW_TINT = 0xFFF1F5F9.toInt()
     private const val RULE_GRAY = 0xFFCBD5E1.toInt()
 
-    fun renderSheetPngBitmap(quiz: QuizTemplate, widthPx: Int = 1004): Bitmap {
-        val spec = SheetSpec.fromQuiz(quiz)
+    fun renderSheetPngBitmap(
+        quiz: QuizTemplate,
+        widthPx: Int = 1004,
+        fallbackSchoolName: String = "",
+        fallbackSubject: String = "",
+        fallbackExamTime: String = "",
+        arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN
+    ): Bitmap {
+        val spec = SheetSpec.fromQuiz(
+            quiz = quiz,
+            fallbackSchoolName = fallbackSchoolName,
+            fallbackSubject = fallbackSubject,
+            fallbackExamTime = fallbackExamTime,
+            arabicNumeralStyle = arabicNumeralStyle
+        )
         val dims = spec.stripDimensionsCm
         val heightPx = (widthPx * (dims.totalHeightCm / dims.totalWidthCm))
             .roundToInt()
@@ -147,7 +160,7 @@ object TemplateExporter {
         fun toX(u: Float) = frame.left + u * fw
         fun toY(v: Float) = frame.top + v * fh
 
-        val hasArabicInSpec = listOf(
+        val hasArabicInSpec = spec.hasArabicContent || listOf(
             spec.schoolName,
             spec.title,
             spec.subject,
@@ -158,12 +171,15 @@ object TemplateExporter {
             spec.customScoreLabel
         ).any { txt -> txt.any { ch -> ch in '\u0600'..'\u06FF' } }
 
+        fun omrNum(raw: String): String =
+            if (hasArabicInSpec) formatArabicNumerals(raw, spec.arabicNumeralStyle) else raw
+
         val omrExamTime = if (hasArabicInSpec) {
             when (spec.examTime.trim().lowercase(Locale.US)) {
-                "60 min", "60 دقيقة" -> "ساعة واحدة"
-                "90 min", "90 دقيقة" -> "ساعة ونصف"
-                "120 min", "120 دقيقة" -> "ساعتين"
-                "180 min", "180 دقيقة" -> "3 ساعات"
+                "60 min", "60 دقيقة", "1 hour", "1 hr" -> "ساعة واحدة"
+                "90 min", "90 دقيقة", "1.5 hours", "1.5 hrs" -> "ساعة ونصف"
+                "120 min", "120 دقيقة", "2 hours", "2 hrs" -> "ساعتين"
+                "180 min", "180 دقيقة", "3 hours", "3 hrs" -> "3 ساعات"
                 else -> spec.examTime
             }
         } else {
@@ -244,28 +260,41 @@ object TemplateExporter {
                 color = INK_DARK
                 textSize = min(fw * 0.050f, bandH * 0.62f).coerceAtLeast(11f)
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                textAlign = if (hasArabicInSpec) Paint.Align.RIGHT else Paint.Align.LEFT
             }
             val codePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = TEAL_ACCENT
                 textSize = min(fw * 0.034f, bandH * 0.54f).coerceAtLeast(9.5f)
                 typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-                textAlign = Paint.Align.RIGHT
+                textAlign = if (hasArabicInSpec) Paint.Align.LEFT else Paint.Align.RIGHT
             }
             val rowBaseline = cursorY + bandH * 0.68f
-            val leftTitleParts = buildList {
+            val titleParts = buildList {
                 if (spec.showSchoolName && spec.schoolName.isNotBlank()) {
-                    add(spec.schoolName.take(18))
+                    add(spec.schoolName.take(22))
                 }
                 if (spec.showTitle) {
                     val effectiveTitle = spec.customTitleLabel.trim().ifBlank { spec.title }
-                    if (effectiveTitle.isNotBlank()) add(effectiveTitle.take(26))
+                    if (effectiveTitle.isNotBlank()) add(effectiveTitle.take(28))
                 }
             }
-            if (leftTitleParts.isNotEmpty()) {
-                canvas.drawText(leftTitleParts.joinToString(" • ").take(32), headerLeft, rowBaseline, titlePaint)
+            if (titleParts.isNotEmpty()) {
+                val rawJoined = omrNum(titleParts.joinToString(" • "))
+                val codeReserve = if (spec.showCode) {
+                    codePaint.measureText(spec.templateCode) + fw * 0.03f
+                } else 0f
+                val maxTitleW = ((headerRight - headerLeft) - codeReserve).coerceAtLeast(fw * 0.25f)
+                val fittedCount = titlePaint.breakText(rawJoined, true, maxTitleW, null)
+                val fittedTitle = if (fittedCount < rawJoined.length) {
+                    rawJoined.take(fittedCount.coerceAtLeast(1)).trimEnd() + "…"
+                } else rawJoined
+                val displayTitle = if (hasArabicInSpec) "\u200F$fittedTitle" else fittedTitle
+                val titleX = if (hasArabicInSpec) headerRight else headerLeft
+                canvas.drawText(displayTitle, titleX, rowBaseline, titlePaint)
             }
             if (spec.showCode) {
-                canvas.drawText(spec.templateCode, headerRight, rowBaseline, codePaint)
+                val codeX = if (hasArabicInSpec) headerLeft else headerRight
+                canvas.drawText(spec.templateCode, codeX, rowBaseline, codePaint)
             }
             cursorY += bandH
         }
@@ -276,20 +305,29 @@ object TemplateExporter {
                 color = 0xFF1E293B.toInt()
                 textSize = min(fw * 0.033f, bandH * 0.62f).coerceAtLeast(9.5f)
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                textAlign = if (hasArabicInSpec) Paint.Align.RIGHT else Paint.Align.LEFT
             }
             val metaParts = buildList {
                 if (spec.showSubject && spec.subject.isNotBlank()) {
-                    add(spec.subject.take(18))
+                    add(spec.subject.take(20))
                 }
                 if (spec.showExamTime && omrExamTime.isNotBlank()) {
-                    add(omrExamTime.take(14))
+                    add(omrExamTime.take(18))
                 }
                 if (spec.showQuestionSummary) {
-                    add("${spec.questionCount}Q • ${spec.optionLetters.first()}-${spec.optionLetters.last()}")
+                    val rangeStr = "${spec.optionLetters.first()}-${spec.optionLetters.last()}"
+                    if (hasArabicInSpec) {
+                        add("${spec.questionCount} س (\u200E$rangeStr\u200E)")
+                    } else {
+                        add("${spec.questionCount}Q • $rangeStr")
+                    }
                 }
             }
             if (metaParts.isNotEmpty()) {
-                canvas.drawText(metaParts.joinToString(" • "), headerLeft, cursorY + bandH * 0.66f, subPaint)
+                val rawMeta = omrNum(metaParts.joinToString(" • "))
+                val displayMeta = if (hasArabicInSpec) "\u200F$rawMeta" else rawMeta
+                val subX = if (hasArabicInSpec) headerRight else headerLeft
+                canvas.drawText(displayMeta, subX, cursorY + bandH * 0.66f, subPaint)
             }
             cursorY += bandH
         }
@@ -301,19 +339,21 @@ object TemplateExporter {
                 color = INK_DARK
                 textSize = min(fw * 0.033f, bandH * lineTextDivisor).coerceAtLeast(9.5f)
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                textAlign = if (hasArabicInSpec) Paint.Align.RIGHT else Paint.Align.LEFT
             }
             val defaultNameLbl = if (hasArabicInSpec) "الاسم:" else "Name:"
             val defaultIdLbl = if (hasArabicInSpec) "الرقم:" else "ID:"
             val defaultScoreLbl = if (hasArabicInSpec) "الدرجة:" else "Score:"
-            val nameLbl = spec.customNameLabel.trim().ifBlank { defaultNameLbl }.let {
-                if (it.endsWith(":") || it.endsWith("：")) it else "$it:"
+            fun formatStuLbl(custom: String, fallback: String): String {
+                val withColon = custom.trim().ifBlank { fallback }.let {
+                    if (it.endsWith(":") || it.endsWith("：")) it else "$it:"
+                }
+                val hasAr = withColon.any { ch -> ch in '\u0600'..'\u06FF' }
+                return if (hasArabicInSpec && hasAr) "\u200F$withColon\u200F" else withColon
             }
-            val idLbl = spec.customIdLabel.trim().ifBlank { defaultIdLbl }.let {
-                if (it.endsWith(":") || it.endsWith("：")) it else "$it:"
-            }
-            val scoreLbl = spec.customScoreLabel.trim().ifBlank { defaultScoreLbl }.let {
-                if (it.endsWith(":") || it.endsWith("：")) it else "$it:"
-            }
+            val nameLbl = formatStuLbl(spec.customNameLabel, defaultNameLbl)
+            val idLbl = formatStuLbl(spec.customIdLabel, defaultIdLbl)
+            val scoreLbl = formatStuLbl(spec.customScoreLabel, defaultScoreLbl)
             val lblPad = maxOf(
                 if (spec.showStudentName) stuLabelPaint.measureText(nameLbl) else 0f,
                 if (spec.showStudentId) stuLabelPaint.measureText(idLbl) else 0f
@@ -322,28 +362,57 @@ object TemplateExporter {
             val line1Ratio = if (studentLines == 1) 0.72f else 0.40f
             if (hasTopStudentLine) {
                 val line1Y = cursorY + bandH * line1Ratio
-                if (spec.showStudentName && spec.showScoreBox) {
-                    val splitX = headerLeft + (headerRight - headerLeft) * 0.64f
-                    canvas.drawText(nameLbl, headerLeft, line1Y, stuLabelPaint)
-                    canvas.drawLine(headerLeft + lblPad, line1Y + 2f, splitX - fw * 0.02f, line1Y + 2f, studentRulePaint)
-                    canvas.drawText(scoreLbl, splitX, line1Y, stuLabelPaint)
-                    val scorePad = stuLabelPaint.measureText(scoreLbl) + fw * 0.015f
-                    canvas.drawLine(splitX + scorePad, line1Y + 2f, headerRight, line1Y + 2f, studentRulePaint)
-                } else if (spec.showStudentName) {
-                    canvas.drawText(nameLbl, headerLeft, line1Y, stuLabelPaint)
-                    canvas.drawLine(headerLeft + lblPad, line1Y + 2f, headerRight, line1Y + 2f, studentRulePaint)
-                } else if (spec.showScoreBox) {
-                    canvas.drawText(scoreLbl, headerLeft, line1Y, stuLabelPaint)
-                    val scorePad = stuLabelPaint.measureText(scoreLbl) + fw * 0.02f
-                    canvas.drawLine(headerLeft + scorePad, line1Y + 2f, headerRight, line1Y + 2f, studentRulePaint)
+                if (hasArabicInSpec) {
+                    if (spec.showStudentName && spec.showScoreBox) {
+                        val splitX = headerRight - (headerRight - headerLeft) * 0.64f
+                        canvas.drawText(nameLbl, headerRight, line1Y, stuLabelPaint)
+                        val nameLineLeft = splitX + fw * 0.02f
+                        val nameLineRight = (headerRight - lblPad).coerceAtLeast(nameLineLeft + 4f)
+                        canvas.drawLine(nameLineLeft, line1Y + 2f, nameLineRight, line1Y + 2f, studentRulePaint)
+                        canvas.drawText(scoreLbl, splitX, line1Y, stuLabelPaint)
+                        val scorePad = stuLabelPaint.measureText(scoreLbl) + fw * 0.015f
+                        val scoreLineRight = (splitX - scorePad).coerceAtLeast(headerLeft + 4f)
+                        canvas.drawLine(headerLeft, line1Y + 2f, scoreLineRight, line1Y + 2f, studentRulePaint)
+                    } else if (spec.showStudentName) {
+                        canvas.drawText(nameLbl, headerRight, line1Y, stuLabelPaint)
+                        val lineRight = (headerRight - lblPad).coerceAtLeast(headerLeft + 4f)
+                        canvas.drawLine(headerLeft, line1Y + 2f, lineRight, line1Y + 2f, studentRulePaint)
+                    } else if (spec.showScoreBox) {
+                        canvas.drawText(scoreLbl, headerRight, line1Y, stuLabelPaint)
+                        val scorePad = stuLabelPaint.measureText(scoreLbl) + fw * 0.02f
+                        val lineRight = (headerRight - scorePad).coerceAtLeast(headerLeft + 4f)
+                        canvas.drawLine(headerLeft, line1Y + 2f, lineRight, line1Y + 2f, studentRulePaint)
+                    }
+                } else {
+                    if (spec.showStudentName && spec.showScoreBox) {
+                        val splitX = headerLeft + (headerRight - headerLeft) * 0.64f
+                        canvas.drawText(nameLbl, headerLeft, line1Y, stuLabelPaint)
+                        canvas.drawLine(headerLeft + lblPad, line1Y + 2f, splitX - fw * 0.02f, line1Y + 2f, studentRulePaint)
+                        canvas.drawText(scoreLbl, splitX, line1Y, stuLabelPaint)
+                        val scorePad = stuLabelPaint.measureText(scoreLbl) + fw * 0.015f
+                        canvas.drawLine(splitX + scorePad, line1Y + 2f, headerRight, line1Y + 2f, studentRulePaint)
+                    } else if (spec.showStudentName) {
+                        canvas.drawText(nameLbl, headerLeft, line1Y, stuLabelPaint)
+                        canvas.drawLine(headerLeft + lblPad, line1Y + 2f, headerRight, line1Y + 2f, studentRulePaint)
+                    } else if (spec.showScoreBox) {
+                        canvas.drawText(scoreLbl, headerLeft, line1Y, stuLabelPaint)
+                        val scorePad = stuLabelPaint.measureText(scoreLbl) + fw * 0.02f
+                        canvas.drawLine(headerLeft + scorePad, line1Y + 2f, headerRight, line1Y + 2f, studentRulePaint)
+                    }
                 }
             }
 
             if (hasIdStudentLine) {
                 val line2Ratio = if (studentLines == 1) 0.72f else 0.84f
                 val line2Y = cursorY + bandH * line2Ratio
-                canvas.drawText(idLbl, headerLeft, line2Y, stuLabelPaint)
-                canvas.drawLine(headerLeft + lblPad, line2Y + 2f, headerRight, line2Y + 2f, studentRulePaint)
+                if (hasArabicInSpec) {
+                    canvas.drawText(idLbl, headerRight, line2Y, stuLabelPaint)
+                    val lineRight = (headerRight - lblPad).coerceAtLeast(headerLeft + 4f)
+                    canvas.drawLine(headerLeft, line2Y + 2f, lineRight, line2Y + 2f, studentRulePaint)
+                } else {
+                    canvas.drawText(idLbl, headerLeft, line2Y, stuLabelPaint)
+                    canvas.drawLine(headerLeft + lblPad, line2Y + 2f, headerRight, line2Y + 2f, studentRulePaint)
+                }
             }
         }
 
@@ -659,8 +728,22 @@ object TemplateExporter {
     fun sheetFileSlug(quiz: QuizTemplate): String =
         quiz.title.replace(Regex("[^a-zA-Z0-9_-]+"), "_").trim('_').ifBlank { "quiz" }
 
-    fun renderSheetPngBytes(quiz: QuizTemplate, widthPx: Int = 1004): ByteArray {
-        val bitmap = renderSheetPngBitmap(quiz, widthPx = widthPx)
+    fun renderSheetPngBytes(
+        quiz: QuizTemplate,
+        widthPx: Int = 1004,
+        fallbackSchoolName: String = "",
+        fallbackSubject: String = "",
+        fallbackExamTime: String = "",
+        arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN
+    ): ByteArray {
+        val bitmap = renderSheetPngBitmap(
+            quiz = quiz,
+            widthPx = widthPx,
+            fallbackSchoolName = fallbackSchoolName,
+            fallbackSubject = fallbackSubject,
+            fallbackExamTime = fallbackExamTime,
+            arabicNumeralStyle = arabicNumeralStyle
+        )
         val bos = java.io.ByteArrayOutputStream()
         bitmap.compress(Bitmap.CompressFormat.PNG, 100, bos)
         return bos.toByteArray()
@@ -736,10 +819,22 @@ object TemplateExporter {
         }
     }
 
-    fun renderSheetPdfBytes(quiz: QuizTemplate): ByteArray {
+    fun renderSheetPdfBytes(
+        quiz: QuizTemplate,
+        fallbackSchoolName: String = "",
+        fallbackSubject: String = "",
+        fallbackExamTime: String = "",
+        arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN
+    ): ByteArray {
         val pageW = 1190
         val pageH = 1684
-        val spec = SheetSpec.fromQuiz(quiz)
+        val spec = SheetSpec.fromQuiz(
+            quiz = quiz,
+            fallbackSchoolName = fallbackSchoolName,
+            fallbackSubject = fallbackSubject,
+            fallbackExamTime = fallbackExamTime,
+            arabicNumeralStyle = arabicNumeralStyle
+        )
         return try {
             // High-DPI A4 page: 1190 x 1684 pts (21.0 x 29.7 cm) with exact 8-9 cm OMR strip tiles
             val pdfDoc = PdfDocument()
@@ -770,7 +865,8 @@ object TemplateExporter {
         includeOmrSheetPage: Boolean = true,
         includeAnswerKeyPage: Boolean = false,
         pageWidth: Int = 1190,
-        arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN
+        arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN,
+        fallbackCurriculum: String = ""
     ): List<Bitmap> {
         val pageHeight = (pageWidth * 1684f / 1190f).roundToInt()
         val pages = mutableListOf<Bitmap>()
@@ -778,6 +874,7 @@ object TemplateExporter {
             quiz = quiz,
             fallbackSchoolName = fallbackSchoolName,
             fallbackSubject = fallbackSubject,
+            fallbackCurriculum = fallbackCurriculum,
             fallbackExamTime = fallbackExamTime,
             includeOmrSheetPage = includeOmrSheetPage,
             includeAnswerKeyPage = includeAnswerKeyPage,
@@ -800,7 +897,8 @@ object TemplateExporter {
         fallbackExamTime: String = "",
         includeOmrSheetPage: Boolean = true,
         includeAnswerKeyPage: Boolean = false,
-        arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN
+        arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN,
+        fallbackCurriculum: String = ""
     ): ByteArray = renderMultiVersionExamPdfBytes(
         quizzes = listOf(quiz),
         fallbackSchoolName = fallbackSchoolName,
@@ -808,7 +906,8 @@ object TemplateExporter {
         fallbackExamTime = fallbackExamTime,
         includeOmrSheetPage = includeOmrSheetPage,
         includeAnswerKeyPage = includeAnswerKeyPage,
-        arabicNumeralStyle = arabicNumeralStyle
+        arabicNumeralStyle = arabicNumeralStyle,
+        fallbackCurriculum = fallbackCurriculum
     )
 
     fun renderMultiVersionExamPdfBytes(
@@ -818,7 +917,8 @@ object TemplateExporter {
         fallbackExamTime: String = "",
         includeOmrSheetPage: Boolean = true,
         includeAnswerKeyPage: Boolean = false,
-        arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN
+        arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN,
+        fallbackCurriculum: String = ""
     ): ByteArray {
         if (quizzes.isEmpty()) return ByteArray(0)
         val pageW = 1190
@@ -832,6 +932,7 @@ object TemplateExporter {
                         quiz = qItem,
                         fallbackSchoolName = fallbackSchoolName,
                         fallbackSubject = fallbackSubject,
+                        fallbackCurriculum = fallbackCurriculum,
                         fallbackExamTime = fallbackExamTime,
                         includeOmrSheetPage = includeOmrSheetPage,
                         includeAnswerKeyPage = includeAnswerKeyPage,
@@ -863,7 +964,8 @@ object TemplateExporter {
                     includeOmrSheetPage = includeOmrSheetPage,
                     includeAnswerKeyPage = includeAnswerKeyPage,
                     pageWidth = pageW,
-                    arabicNumeralStyle = arabicNumeralStyle
+                    arabicNumeralStyle = arabicNumeralStyle,
+                    fallbackCurriculum = fallbackCurriculum
                 )
             }
             encodeJpegPagesAsPdf(allBitmaps)
@@ -874,6 +976,7 @@ object TemplateExporter {
         quiz: QuizTemplate,
         fallbackSchoolName: String,
         fallbackSubject: String,
+        fallbackCurriculum: String,
         fallbackExamTime: String,
         includeOmrSheetPage: Boolean,
         includeAnswerKeyPage: Boolean,
@@ -885,18 +988,25 @@ object TemplateExporter {
     ) {
         val school = quiz.schoolName.ifBlank { fallbackSchoolName }.trim()
         val subject = quiz.subject.ifBlank { fallbackSubject }.trim()
+        val curriculum = quiz.curriculum.ifBlank { fallbackCurriculum }.trim()
         val examTime = quiz.examTime.ifBlank { fallbackExamTime }.trim()
-        val effectiveQuiz = quiz.copy(schoolName = school, subject = subject, examTime = examTime)
+        val effectiveQuiz = quiz.copy(schoolName = school, subject = subject, curriculum = curriculum, examTime = examTime)
         val qCount = effectiveQuiz.questionCount.toInt().coerceIn(1, 60)
         val examCols = effectiveQuiz.examColumnCount.coerceIn(1, 3)
         val targetPages = effectiveQuiz.examPageCount.coerceIn(0, 12)
         val placements = QuizTemplate.sanitizeLabelPlacements(effectiveQuiz.labelPlacements)
 
+        val fieldCfg = effectiveQuiz.effectiveOmrFieldConfig()
         val hasArabicText = sequence {
             yield(school)
             yield(subject)
+            yield(effectiveQuiz.curriculum)
             yield(examTime)
             yield(effectiveQuiz.title)
+            yield(fieldCfg.customTitleLabel)
+            yield(fieldCfg.customNameLabel)
+            yield(fieldCfg.customIdLabel)
+            yield(fieldCfg.customScoreLabel)
             for (q in 1..qCount) {
                 val c = effectiveQuiz.questionContents[q.toString()]
                 if (c != null) {
@@ -943,10 +1053,10 @@ object TemplateExporter {
 
         val displayExamTime = if (hasArabicText) {
             when (examTime.trim().lowercase(Locale.US)) {
-                "60 min", "60 دقيقة" -> "ساعة واحدة"
-                "90 min", "90 دقيقة" -> "ساعة ونصف"
-                "120 min", "120 دقيقة" -> "ساعتين"
-                "180 min", "180 دقيقة" -> "3 ساعات"
+                "60 min", "60 دقيقة", "1 hour", "1 hr" -> "ساعة واحدة"
+                "90 min", "90 دقيقة", "1.5 hours", "1.5 hrs" -> "ساعة ونصف"
+                "120 min", "120 دقيقة", "2 hours", "2 hrs" -> "ساعتين"
+                "180 min", "180 دقيقة", "3 hours", "3 hrs" -> "3 ساعات"
                 else -> examTime
             }
         } else {
@@ -957,32 +1067,43 @@ object TemplateExporter {
             if (hasArabicText) formatArabicNumerals(raw, arabicNumeralStyle) else raw
 
         fun resolveLabelText(id: ExamLabelId, pageIdx: Int, totalQPages: Int): String = when (id) {
-            ExamLabelId.SCHOOL_NAME -> school
-            ExamLabelId.EXAM_TITLE -> effectiveQuiz.title.ifBlank {
-                if (hasArabicText) "نموذج اختبار" else "Examination Paper"
-            }
-            ExamLabelId.SUBJECT -> if (subject.isNotBlank()) {
-                if (hasArabicText) "المادة: $subject" else "Subject: $subject"
+            ExamLabelId.SCHOOL_NAME -> if (fieldCfg.showSchoolName) school else ""
+            ExamLabelId.EXAM_TITLE -> if (fieldCfg.showTitle) {
+                fieldCfg.customTitleLabel.trim().ifBlank { effectiveQuiz.title }.ifBlank {
+                    if (hasArabicText) "نموذج اختبار" else "Examination Paper"
+                }
             } else ""
-            ExamLabelId.EXAM_TIME -> if (displayExamTime.isNotBlank()) {
+            ExamLabelId.SUBJECT -> {
+                val subjPart = if (fieldCfg.showSubject && subject.isNotBlank()) {
+                    if (hasArabicText) "المادة: $subject" else "Subject: $subject"
+                } else ""
+                val currPart = if (fieldCfg.showCurriculum && curriculum.isNotBlank()) {
+                    if (hasArabicText) "المنهج: $curriculum" else "Curriculum: $curriculum"
+                } else ""
+                listOf(subjPart, currPart).filter { it.isNotBlank() }.joinToString("  •  ")
+            }
+            ExamLabelId.EXAM_TIME -> if (fieldCfg.showExamTime && displayExamTime.isNotBlank()) {
                 if (hasArabicText) "المدة: ${arNum(displayExamTime)}" else "Time: $displayExamTime"
             } else ""
-            ExamLabelId.TEMPLATE_CODE -> effectiveQuiz.templateCode
-            ExamLabelId.STUDENT_NAME -> if (hasArabicText) {
-                "اسم الطالب: ______________________"
-            } else {
-                "Student Name: ______________________"
-            }
-            ExamLabelId.STUDENT_ID -> if (hasArabicText) {
-                "الرقم: ____________"
-            } else {
-                "ID: _____________"
-            }
-            ExamLabelId.SCORE_BOX -> if (hasArabicText) {
-                arNum("الدرجة: ____ / ${effectiveQuiz.maxScore()}")
-            } else {
-                "Score: ____ / ${effectiveQuiz.maxScore()}"
-            }
+            ExamLabelId.TEMPLATE_CODE -> if (fieldCfg.showCode) effectiveQuiz.templateCode else ""
+            ExamLabelId.STUDENT_NAME -> if (fieldCfg.showStudentName) {
+                val lbl = fieldCfg.customNameLabel.trim().ifBlank {
+                    if (hasArabicText) "اسم الطالب" else "Student Name"
+                }
+                "$lbl: ______________________"
+            } else ""
+            ExamLabelId.STUDENT_ID -> if (fieldCfg.showStudentId) {
+                val lbl = fieldCfg.customIdLabel.trim().ifBlank {
+                    if (hasArabicText) "الرقم" else "ID"
+                }
+                "$lbl: ____________"
+            } else ""
+            ExamLabelId.SCORE_BOX -> if (fieldCfg.showScoreBox) {
+                val lbl = fieldCfg.customScoreLabel.trim().ifBlank {
+                    if (hasArabicText) "الدرجة" else "Score"
+                }
+                arNum("$lbl: ____ / ${effectiveQuiz.maxScore()}")
+            } else ""
             ExamLabelId.PAGE_NUMBER -> if (hasArabicText) {
                 arNum("صفحة $pageIdx من $totalQPages")
             } else {
@@ -1058,7 +1179,10 @@ object TemplateExporter {
 
         val omrPlacement = effectiveQuiz.omrPlacementEnum()
         val embedOmrOnPage1 = includeOmrSheetPage && omrPlacement != com.example.data.model.OmrBoxPlacement.OFF
-        val omrSpec = SheetSpec.fromQuiz(effectiveQuiz.copy(examTime = displayExamTime))
+        val omrSpec = SheetSpec.fromQuiz(
+            quiz = effectiveQuiz.copy(examTime = displayExamTime),
+            arabicNumeralStyle = arabicNumeralStyle
+        )
         val omrDims = omrSpec.stripDimensionsCm
         val pxPerCm = pageWidth / 21.0f
         val omrRawW = omrDims.totalWidthCm * pxPerCm
@@ -1165,12 +1289,25 @@ object TemplateExporter {
             val textScale: Float
         )
 
+        fun containsArabic(txt: String): Boolean = txt.any { ch -> ch in '\u0600'..'\u06FF' }
+
         fun buildStaticLayout(text: String, paint: TextPaint, widthPx: Int, spacingScale: Float): StaticLayout {
             val safeText = text.ifEmpty { " " }
+            val textHasArabic = containsArabic(safeText)
+            val textDir = if (hasArabicText && textHasArabic) {
+                TextDirectionHeuristics.RTL
+            } else {
+                TextDirectionHeuristics.FIRSTSTRONG_LTR
+            }
+            val alignment = if (hasArabicText && !textHasArabic) {
+                Layout.Alignment.ALIGN_OPPOSITE
+            } else {
+                Layout.Alignment.ALIGN_NORMAL
+            }
             return StaticLayout.Builder
                 .obtain(safeText, 0, safeText.length, paint, widthPx.coerceAtLeast(60))
-                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
+                .setAlignment(alignment)
+                .setTextDirection(textDir)
                 .setLineSpacing(3f * spacingScale, 1.04f)
                 .build()
         }
@@ -1199,7 +1336,8 @@ object TemplateExporter {
             val content = effectiveQuiz.questionContents[q.toString()]
             val promptBody = content?.prompt?.takeIf { it.isNotBlank() }
                 ?: if (hasArabicText) arNum("سؤال $q") else "Question $q"
-            val promptFull = "${arNum(q.toString())}. $promptBody"
+            val promptPrefix = if (hasArabicText && containsArabic(promptBody)) "\u200F" else ""
+            val promptFull = "$promptPrefix${arNum(q.toString())}. $promptBody"
             val promptLayout = buildStaticLayout(promptFull, promptPaint, slotWInt, eff)
             val optionLayouts: List<Pair<String, StaticLayout>> = when {
                 fmt.isTextAnswer -> emptyList()
@@ -1459,12 +1597,29 @@ object TemplateExporter {
 
         fun drawContinuationHeader(canvas: Canvas, pageIndex: Int): Float {
             val topY = 56f * scale
-            val headText = listOf(school, effectiveQuiz.title.ifBlank { if (hasArabicText) "نموذج اختبار" else "Exam" }, subject, displayExamTime)
+            val headText = listOf(
+                if (fieldCfg.showSchoolName) school else "",
+                if (fieldCfg.showTitle) {
+                    fieldCfg.customTitleLabel.trim().ifBlank { effectiveQuiz.title }.ifBlank {
+                        if (hasArabicText) "نموذج اختبار" else "Exam"
+                    }
+                } else "",
+                if (fieldCfg.showSubject) subject else "",
+                if (fieldCfg.showCurriculum) curriculum else "",
+                if (fieldCfg.showExamTime) displayExamTime else ""
+            )
                 .filter { it.isNotBlank() }
                 .joinToString("  •  ")
-            canvas.drawText(arNum(headText).take(78), marginX, topY, mutedPaint)
-            val rightP = Paint(mutedPaint).apply { textAlign = Paint.Align.RIGHT }
-            canvas.drawText(resolveLabelText(ExamLabelId.PAGE_NUMBER, pageIndex, totalBookletPages), pageWidth - marginX, topY, rightP)
+            val pageLbl = resolveLabelText(ExamLabelId.PAGE_NUMBER, pageIndex, totalBookletPages)
+            if (hasArabicText) {
+                val rightP = Paint(mutedPaint).apply { textAlign = Paint.Align.RIGHT }
+                canvas.drawText(arNum(headText).take(78), pageWidth - marginX, topY, rightP)
+                canvas.drawText(pageLbl, marginX, topY, mutedPaint)
+            } else {
+                canvas.drawText(arNum(headText).take(78), marginX, topY, mutedPaint)
+                val rightP = Paint(mutedPaint).apply { textAlign = Paint.Align.RIGHT }
+                canvas.drawText(pageLbl, pageWidth - marginX, topY, rightP)
+            }
             canvas.drawLine(marginX, topY + 14f * scale, pageWidth - marginX, topY + 14f * scale, rulePaint)
             return contPageBodyTopY
         }
@@ -1533,8 +1688,9 @@ object TemplateExporter {
                         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                     }
                     val bubbleIndent = 46f * eff
+                    val promptX = if (hasArabicText) slot.x + slot.width - blk.promptLayout.width else slot.x
 
-                    drawStaticLayout(canvas, blk.promptLayout, slot.x, curY)
+                    drawStaticLayout(canvas, blk.promptLayout, promptX, curY)
                     curY += blk.promptLayout.height + 10f * eff
 
                     if (blk.isTextAnswer) {
@@ -1547,7 +1703,11 @@ object TemplateExporter {
                         val r = 12f * eff
                         for ((code, layout) in blk.optionLayouts) {
                             val rowH = maxOf(layout.height.toFloat(), 26f * eff)
-                            val cx = slot.x + 22f * eff
+                            val cx = if (hasArabicText) {
+                                slot.x + slot.width - 22f * eff
+                            } else {
+                                slot.x + 22f * eff
+                            }
                             val cy = curY + r + 1f * eff
                             canvas.drawCircle(cx, cy, r, bubblePaint)
                             bubbleLabelPaint.textSize = when {
@@ -1557,7 +1717,12 @@ object TemplateExporter {
                             }
                             val lblY = cy - (bubbleLabelPaint.descent() + bubbleLabelPaint.ascent()) * 0.5f
                             canvas.drawText(code, cx, lblY, bubbleLabelPaint)
-                            drawStaticLayout(canvas, layout, slot.x + bubbleIndent, curY)
+                            val optTextX = if (hasArabicText) {
+                                slot.x + slot.width - bubbleIndent - layout.width
+                            } else {
+                                slot.x + bubbleIndent
+                            }
+                            drawStaticLayout(canvas, layout, optTextX, curY)
                             curY += rowH + 6f * eff
                         }
                     }
@@ -1872,10 +2037,24 @@ object TemplateExporter {
         return sb.toString().toByteArray(Charsets.UTF_8)
     }
 
-    fun exportSheetPng(context: Context, quiz: QuizTemplate): ExportOutcome {
+    fun exportSheetPng(
+        context: Context,
+        quiz: QuizTemplate,
+        fallbackSchoolName: String = "",
+        fallbackSubject: String = "",
+        fallbackExamTime: String = "",
+        arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN
+    ): ExportOutcome {
         val safeSlug = sheetFileSlug(quiz)
         val fileName = "${safeSlug}_${quiz.templateCode}_sheet.png"
-        val bitmap = renderSheetPngBitmap(quiz, widthPx = 1004)
+        val bitmap = renderSheetPngBitmap(
+            quiz = quiz,
+            widthPx = 1004,
+            fallbackSchoolName = fallbackSchoolName,
+            fallbackSubject = fallbackSubject,
+            fallbackExamTime = fallbackExamTime,
+            arabicNumeralStyle = arabicNumeralStyle
+        )
 
         val cacheFile = createCacheExportFile(context, fileName)
         FileOutputStream(cacheFile).use { out ->
@@ -1892,10 +2071,23 @@ object TemplateExporter {
         )
     }
 
-    fun exportSheetPdf(context: Context, quiz: QuizTemplate): ExportOutcome {
+    fun exportSheetPdf(
+        context: Context,
+        quiz: QuizTemplate,
+        fallbackSchoolName: String = "",
+        fallbackSubject: String = "",
+        fallbackExamTime: String = "",
+        arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN
+    ): ExportOutcome {
         val safeSlug = sheetFileSlug(quiz)
         val fileName = "${safeSlug}_${quiz.templateCode}_sheet.pdf"
-        val bytes = renderSheetPdfBytes(quiz)
+        val bytes = renderSheetPdfBytes(
+            quiz = quiz,
+            fallbackSchoolName = fallbackSchoolName,
+            fallbackSubject = fallbackSubject,
+            fallbackExamTime = fallbackExamTime,
+            arabicNumeralStyle = arabicNumeralStyle
+        )
 
         val cacheFile = createCacheExportFile(context, fileName)
         cacheFile.writeBytes(bytes)
@@ -1918,7 +2110,8 @@ object TemplateExporter {
         fallbackExamTime: String = "",
         includeOmrSheetPage: Boolean = true,
         includeAnswerKeyPage: Boolean = false,
-        arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN
+        arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN,
+        fallbackCurriculum: String = ""
     ): ExportOutcome {
         val safeSlug = sheetFileSlug(quiz)
         val fileName = "${safeSlug}_${quiz.templateCode}_exam_a4.pdf"
@@ -1929,7 +2122,8 @@ object TemplateExporter {
             fallbackExamTime = fallbackExamTime,
             includeOmrSheetPage = includeOmrSheetPage,
             includeAnswerKeyPage = includeAnswerKeyPage,
-            arabicNumeralStyle = arabicNumeralStyle
+            arabicNumeralStyle = arabicNumeralStyle,
+            fallbackCurriculum = fallbackCurriculum
         )
 
         val cacheFile = createCacheExportFile(context, fileName)
@@ -1991,7 +2185,8 @@ object TemplateExporter {
         fallbackExamTime: String = "",
         includeOmrSheetPage: Boolean = true,
         includeAnswerKeyPage: Boolean = false,
-        arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN
+        arabicNumeralStyle: ArabicNumeralStyle = ArabicNumeralStyle.WESTERN,
+        fallbackCurriculum: String = ""
     ): ExportOutcome {
         val primary = quizzes.firstOrNull() ?: QuizTemplate(title = "Exam")
         val safeSlug = sheetFileSlug(primary)
@@ -2003,7 +2198,8 @@ object TemplateExporter {
             fallbackExamTime = fallbackExamTime,
             includeOmrSheetPage = includeOmrSheetPage,
             includeAnswerKeyPage = includeAnswerKeyPage,
-            arabicNumeralStyle = arabicNumeralStyle
+            arabicNumeralStyle = arabicNumeralStyle,
+            fallbackCurriculum = fallbackCurriculum
         )
 
         val cacheFile = createCacheExportFile(context, fileName)

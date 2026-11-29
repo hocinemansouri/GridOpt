@@ -30,14 +30,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -46,6 +51,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -75,6 +81,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ExamLabelId
 import com.example.data.model.ExamLabelZone
+import com.example.data.model.ExamLayoutTemplate
 import com.example.data.model.OmrBoxPlacement
 import com.example.data.model.OmrFieldConfig
 import com.example.data.model.QuizTemplate
@@ -96,8 +103,13 @@ fun ExamTemplateEditScreen(
     defaultSubject: String,
     defaultCurriculum: String = "",
     defaultExamTime: String,
+    defaultLayout: ExamLayoutTemplate? = null,
+    savedTemplates: List<ExamLayoutTemplate> = emptyList(),
     onBack: () -> Unit,
-    onSaveLayout: (QuizTemplate, Boolean) -> Unit,
+    onSaveLayout: (QuizTemplate, Boolean, Boolean) -> Unit,
+    onSaveAsTemplate: (String, QuizTemplate) -> Unit = { _, _ -> },
+    onDeleteTemplate: (String) -> Unit = {},
+    onApplyLayoutToAll: (QuizTemplate) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
@@ -112,27 +124,28 @@ fun ExamTemplateEditScreen(
         return
     }
 
-    var examPageCount by rememberSaveable(quiz.id) {
+    val stateKey = "${quiz.id}_${quiz.updatedAtMillis}"
+    var examPageCount by rememberSaveable(stateKey) {
         mutableIntStateOf(quiz.examPageCount.coerceIn(UiConfig.ExamBounds.MinPages, UiConfig.ExamBounds.MaxPages))
     }
-    var examColumnCount by rememberSaveable(quiz.id) {
+    var examColumnCount by rememberSaveable(stateKey) {
         mutableIntStateOf(quiz.examColumnCount.coerceIn(UiConfig.ExamBounds.MinColumns, UiConfig.ExamBounds.MaxColumns))
     }
-    var omrWidthCm by rememberSaveable(quiz.id) {
+    var omrWidthCm by rememberSaveable(stateKey) {
         mutableFloatStateOf(
             quiz.omrWidthCm.coerceIn(UiConfig.ExamBounds.MinOmrWidthCm, UiConfig.ExamBounds.MaxOmrWidthCm)
         )
     }
-    val placementSaver = remember(quiz.id) {
+    val placementSaver = remember(stateKey) {
         Saver<OmrBoxPlacement, String>(
             save = { it.name },
             restore = { raw -> OmrBoxPlacement.entries.firstOrNull { it.name == raw } ?: quiz.omrPlacementEnum() }
         )
     }
-    var omrPlacement by rememberSaveable(quiz.id, stateSaver = placementSaver) {
+    var omrPlacement by rememberSaveable(stateKey, stateSaver = placementSaver) {
         mutableStateOf(quiz.omrPlacementEnum())
     }
-    var placements by rememberSaveable(quiz.id, stateSaver = UiStateSavers.LabelPlacementMapSaver) {
+    var placements by rememberSaveable(stateKey, stateSaver = UiStateSavers.LabelPlacementMapSaver) {
         mutableStateOf(QuizTemplate.sanitizeLabelPlacements(quiz.labelPlacements))
     }
     val labelIdSaver = remember {
@@ -141,12 +154,15 @@ fun ExamTemplateEditScreen(
             restore = { raw -> ExamLabelId.entries.firstOrNull { it.name == raw } ?: ExamLabelId.SCHOOL_NAME }
         )
     }
-    var selectedLabel by rememberSaveable(quiz.id, stateSaver = labelIdSaver) {
+    var selectedLabel by rememberSaveable(stateKey, stateSaver = labelIdSaver) {
         mutableStateOf(ExamLabelId.SCHOOL_NAME)
     }
-    var omrFieldCfg by rememberSaveable(quiz.id, stateSaver = UiStateSavers.OmrFieldConfigSaver) {
+    var omrFieldCfg by rememberSaveable(stateKey, stateSaver = UiStateSavers.OmrFieldConfigSaver) {
         mutableStateOf(quiz.effectiveOmrFieldConfig())
     }
+    var saveAsDefaultForUpcoming by rememberSaveable(stateKey) { mutableStateOf(true) }
+    var showSaveTemplateDialog by rememberSaveable { mutableStateOf(false) }
+    var templateNameInput by rememberSaveable { mutableStateOf("") }
 
     val omrDims = remember(quiz.questionCount, quiz.columnsCount, omrWidthCm, omrFieldCfg) {
         OmrSheetGeometry.computeStripDimensionsCm(
@@ -194,6 +210,15 @@ fun ExamTemplateEditScreen(
         placements = placements.toMutableMap().apply {
             put(selectedLabel, zone)
         }
+    }
+
+    fun applyLayoutTemplate(layout: ExamLayoutTemplate) {
+        examPageCount = layout.examPageCount.coerceIn(UiConfig.ExamBounds.MinPages, UiConfig.ExamBounds.MaxPages)
+        examColumnCount = layout.examColumnCount.coerceIn(UiConfig.ExamBounds.MinColumns, UiConfig.ExamBounds.MaxColumns)
+        omrWidthCm = layout.omrWidthCm.coerceIn(UiConfig.ExamBounds.MinOmrWidthCm, UiConfig.ExamBounds.MaxOmrWidthCm)
+        omrPlacement = layout.omrPlacementEnum()
+        placements = QuizTemplate.sanitizeLabelPlacements(layout.labelPlacements)
+        omrFieldCfg = layout.omrFieldConfig
     }
 
     fun buildUpdatedQuiz(): QuizTemplate = quiz.copy(
@@ -253,6 +278,120 @@ fun ExamTemplateEditScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            // Reusable Layout Templates & Default Layout Card
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(UiConfig.Borders.Thin, MaterialTheme.colorScheme.outlineVariant),
+                shape = RoundedCornerShape(UiConfig.Shapes.CardMedium)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(s.layoutTemplatesTitle, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = s.layoutTemplatesSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                templateNameInput = ""
+                                showSaveTemplateDialog = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("save_reusable_template_btn")
+                        ) {
+                            Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(s.saveAsReusableTemplateBtn, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    if (defaultLayout != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = s.defaultLayoutActiveBadge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { applyLayoutTemplate(defaultLayout) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.testTag("load_default_layout_btn")
+                            ) {
+                                Text(s.loadDefaultLayoutBtn, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
+                    if (savedTemplates.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            savedTemplates.forEach { tpl ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { applyLayoutTemplate(tpl) },
+                                    label = { Text(tpl.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    trailingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = s.deleteTemplateDesc,
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clickable { onDeleteTemplate(tpl.id) }
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("apply_saved_template_${tpl.id}")
+                                )
+                            }
+                        }
+                    } else if (defaultLayout == null) {
+                        Text(
+                            text = s.noSavedTemplatesHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = { onApplyLayoutToAll(buildUpdatedQuiz()) },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("apply_layout_all_exams_btn")
+                    ) {
+                        Icon(Icons.Rounded.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(s.applyToAllExistingBtn, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
 
             // Exam Page Count & Exam Column Count Card
             Card(
@@ -423,9 +562,13 @@ fun ExamTemplateEditScreen(
                         examTime = quiz.examTime.ifBlank { defaultExamTime }
                     ).withOmrFieldConfig(omrFieldCfg)
                 }
-                val liveOmrPreview by produceState<Bitmap?>(initialValue = null, previewQuiz) {
+                val liveOmrPreview by produceState<Bitmap?>(initialValue = null, previewQuiz, s.numeralStyle) {
                     value = withContext(Dispatchers.Default) {
-                        TemplateExporter.renderSheetPngBitmap(previewQuiz, widthPx = 760)
+                        TemplateExporter.renderSheetPngBitmap(
+                            quiz = previewQuiz,
+                            widthPx = 760,
+                            arabicNumeralStyle = s.numeralStyle
+                        )
                     }
                 }
 
@@ -507,6 +650,11 @@ fun ExamTemplateEditScreen(
                             "omr_toggle_subject",
                             s.omrFieldSubject,
                             omrFieldCfg.showSubject to { v: Boolean -> omrFieldCfg = omrFieldCfg.copy(showSubject = v) }
+                        ),
+                        Triple(
+                            "omr_toggle_curriculum",
+                            s.omrFieldCurriculum,
+                            omrFieldCfg.showCurriculum to { v: Boolean -> omrFieldCfg = omrFieldCfg.copy(showCurriculum = v) }
                         ),
                         Triple(
                             "omr_toggle_time",
@@ -1001,35 +1149,99 @@ fun ExamTemplateEditScreen(
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(UiConfig.Spacing.SectionGap),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(horizontal = UiConfig.Spacing.SectionGap, vertical = UiConfig.Spacing.Sm),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedButton(
-                onClick = { onSaveLayout(buildUpdatedQuiz(), false) },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(UiConfig.Spacing.ButtonHeight)
-                    .testTag("save_template_layout_button"),
-                shape = RoundedCornerShape(UiConfig.Shapes.ButtonPrimary)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(s.saveTemplateLayout, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = s.applyDefaultForUpcomingLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = s.applyDefaultForUpcomingHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = saveAsDefaultForUpcoming,
+                    onCheckedChange = { saveAsDefaultForUpcoming = it },
+                    modifier = Modifier.testTag("save_layout_as_default_switch")
+                )
             }
-            Button(
-                onClick = { onSaveLayout(buildUpdatedQuiz(), true) },
-                modifier = Modifier
-                    .weight(1.25f)
-                    .height(UiConfig.Spacing.ButtonHeight)
-                    .testTag("save_and_preview_a4_button"),
-                shape = RoundedCornerShape(UiConfig.Shapes.ButtonPrimary)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(Icons.Rounded.CheckCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(UiConfig.Spacing.Xs))
-                Text(s.saveAndPreviewA4, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                OutlinedButton(
+                    onClick = { onSaveLayout(buildUpdatedQuiz(), false, saveAsDefaultForUpcoming) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(UiConfig.Spacing.ButtonHeight)
+                        .testTag("save_template_layout_button"),
+                    shape = RoundedCornerShape(UiConfig.Shapes.ButtonPrimary)
+                ) {
+                    Text(s.saveTemplateLayout, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Button(
+                    onClick = { onSaveLayout(buildUpdatedQuiz(), true, saveAsDefaultForUpcoming) },
+                    modifier = Modifier
+                        .weight(1.25f)
+                        .height(UiConfig.Spacing.ButtonHeight)
+                        .testTag("save_and_preview_a4_button"),
+                    shape = RoundedCornerShape(UiConfig.Shapes.ButtonPrimary)
+                ) {
+                    Icon(Icons.Rounded.CheckCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(UiConfig.Spacing.Xs))
+                    Text(s.saveAndPreviewA4, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
+    }
+
+    if (showSaveTemplateDialog) {
+        AlertDialog(
+            onDismissRequest = { showSaveTemplateDialog = false },
+            title = { Text(s.saveLayoutTemplateDialogTitle) },
+            text = {
+                OutlinedTextField(
+                    value = templateNameInput,
+                    onValueChange = { if (it.length <= 60) templateNameInput = it },
+                    label = { Text(s.templateNameLabel) },
+                    placeholder = { Text(s.templateNamePlaceholder) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("save_template_name_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSaveAsTemplate(templateNameInput, buildUpdatedQuiz())
+                        showSaveTemplateDialog = false
+                    },
+                    modifier = Modifier.testTag("confirm_save_template_btn")
+                ) {
+                    Text(s.saveActionBtn)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveTemplateDialog = false }) {
+                    Text(s.cancel)
+                }
+            }
+        )
     }
 }
 

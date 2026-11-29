@@ -33,7 +33,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.School
@@ -56,6 +59,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,10 +75,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CUSTOM_QUESTION_TYPE_PREFIX
 import com.example.data.model.CustomQuestionType
+import com.example.data.model.ExamLabelId
+import com.example.data.model.ExamLabelZone
+import com.example.data.model.ExamLayoutTemplate
 import com.example.data.model.ExamQuestionContent
+import com.example.data.model.OmrBoxPlacement
+import com.example.data.model.OmrFieldConfig
 import com.example.data.model.QuestionType
 import com.example.data.model.QuizTemplate
 import com.example.data.model.ScoringMode
+import com.example.data.model.defaultExamLabelPlacements
 import com.example.i18n.LocalAppStrings
 import com.example.omr.ImportedExamResult
 import com.example.ui.components.BubbleToggleChip
@@ -94,6 +104,8 @@ fun QuizEditorScreen(
     defaultSubject: String,
     defaultCurriculum: String = "",
     defaultExamTime: String,
+    defaultLayout: ExamLayoutTemplate? = null,
+    savedTemplates: List<ExamLayoutTemplate> = emptyList(),
     onOpenSettings: () -> Unit,
     onBack: () -> Unit,
     onSave: (QuizTemplate, Boolean) -> Unit,
@@ -177,6 +189,51 @@ fun QuizEditorScreen(
     var questionContents by rememberSaveable(initialKey, stateSaver = UiStateSavers.QuestionContentMapSaver) {
         mutableStateOf(initial?.questionContents?.toMap() ?: emptyMap())
     }
+    var examPageCount by rememberSaveable(initialKey) {
+        mutableIntStateOf(
+            (initial?.examPageCount ?: defaultLayout?.examPageCount ?: 0)
+                .coerceIn(UiConfig.ExamBounds.MinPages, UiConfig.ExamBounds.MaxPages)
+        )
+    }
+    var examColumnCount by rememberSaveable(initialKey) {
+        mutableIntStateOf(
+            (initial?.examColumnCount ?: defaultLayout?.examColumnCount ?: 2)
+                .coerceIn(UiConfig.ExamBounds.MinColumns, UiConfig.ExamBounds.MaxColumns)
+        )
+    }
+    var omrWidthCm by rememberSaveable(initialKey) {
+        mutableFloatStateOf(
+            (initial?.omrWidthCm ?: defaultLayout?.omrWidthCm ?: UiConfig.ExamBounds.DefaultOmrWidthCm)
+                .coerceIn(UiConfig.ExamBounds.MinOmrWidthCm, UiConfig.ExamBounds.MaxOmrWidthCm)
+        )
+    }
+    val omrPlacementSaver = remember(initialKey) {
+        Saver<OmrBoxPlacement, String>(
+            save = { it.name },
+            restore = { raw ->
+                OmrBoxPlacement.entries.firstOrNull { it.name == raw }
+                    ?: (initial?.omrPlacementEnum() ?: defaultLayout?.omrPlacementEnum() ?: OmrBoxPlacement.TOP_RIGHT)
+            }
+        )
+    }
+    var omrPlacement by rememberSaveable(initialKey, stateSaver = omrPlacementSaver) {
+        mutableStateOf(
+            initial?.omrPlacementEnum() ?: defaultLayout?.omrPlacementEnum() ?: OmrBoxPlacement.TOP_RIGHT
+        )
+    }
+    var labelPlacements by rememberSaveable(initialKey, stateSaver = UiStateSavers.LabelPlacementMapSaver) {
+        mutableStateOf(
+            QuizTemplate.sanitizeLabelPlacements(
+                initial?.labelPlacements?.takeIf { it.isNotEmpty() }
+                    ?: defaultLayout?.labelPlacements?.takeIf { it.isNotEmpty() }
+                    ?: defaultExamLabelPlacements(rtl = s.isArabic)
+            )
+        )
+    }
+    var omrFieldCfg by rememberSaveable(initialKey, stateSaver = UiStateSavers.OmrFieldConfigSaver) {
+        mutableStateOf(initial?.effectiveOmrFieldConfig() ?: defaultLayout?.omrFieldConfig ?: OmrFieldConfig())
+    }
+    var omrCustomizeExpanded by rememberSaveable(initialKey) { mutableStateOf(false) }
     var lastImportSummary by rememberSaveable(initialKey) { mutableStateOf<String?>(null) }
 
     val mergedCustomDefs = remember(quizCustomDefs, customTypes) {
@@ -320,12 +377,17 @@ fun QuizEditorScreen(
             scoringMode = scoringMode.name,
             pointsPerQuestion = pts,
             templateCode = templateCode.ifBlank { "QG-1001" },
+            examPageCount = examPageCount.coerceIn(UiConfig.ExamBounds.MinPages, UiConfig.ExamBounds.MaxPages),
+            examColumnCount = examColumnCount.coerceIn(UiConfig.ExamBounds.MinColumns, UiConfig.ExamBounds.MaxColumns),
+            omrWidthCm = omrWidthCm.coerceIn(UiConfig.ExamBounds.MinOmrWidthCm, UiConfig.ExamBounds.MaxOmrWidthCm),
+            omrPlacement = omrPlacement.name,
+            labelPlacements = QuizTemplate.sanitizeLabelPlacements(labelPlacements),
             answerKey = cleanedKey,
             questionTypes = cleanedTypes,
             textAnswerKeys = cleanedTextKeys,
             customTypeDefs = cleanedCustomDefs,
             questionContents = cleanedContents
-        )
+        ).withOmrFieldConfig(omrFieldCfg)
     }
 
     val draftImportLauncher = rememberLauncherForActivityResult(
@@ -700,6 +762,200 @@ fun QuizEditorScreen(
                                 label = { Text(s.customTypesInSettings) },
                                 modifier = Modifier.testTag("open_settings_from_editor_button")
                             )
+                        }
+                    }
+                }
+
+                item(key = "omr_customize_fields") {
+                    val activeOmrFieldCount = listOf(
+                        omrFieldCfg.showSchoolName,
+                        omrFieldCfg.showTitle,
+                        omrFieldCfg.showCode,
+                        omrFieldCfg.showSubject,
+                        omrFieldCfg.showCurriculum,
+                        omrFieldCfg.showExamTime,
+                        omrFieldCfg.showQuestionSummary,
+                        omrFieldCfg.showStudentName,
+                        omrFieldCfg.showStudentId,
+                        omrFieldCfg.showScoreBox,
+                        omrFieldCfg.showColumnHeaders,
+                        omrFieldCfg.showQuestionNumbers,
+                        omrFieldCfg.showBubbleLetters
+                    ).count { it }
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(UiConfig.Borders.Thin, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(UiConfig.Shapes.CardMedium),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(UiConfig.Spacing.Md),
+                            verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.Sm)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .clickable { omrCustomizeExpanded = !omrCustomizeExpanded }
+                                    .testTag("editor_omr_customize_header"),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.DashboardCustomize,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = s.omrCustomizeFieldsTitle,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "${s.localizedNumber(activeOmrFieldCount)} / ${s.localizedNumber(13)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    imageVector = if (omrCustomizeExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = s.omrCustomizeFieldsTitle
+                                )
+                            }
+
+                            if (omrCustomizeExpanded) {
+                                if (defaultLayout != null || savedTemplates.isNotEmpty()) {
+                                    Text(
+                                        text = s.layoutTemplatesTitle,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (defaultLayout != null) {
+                                            FilterChip(
+                                                selected = false,
+                                                onClick = {
+                                                    examPageCount = defaultLayout.examPageCount
+                                                    examColumnCount = defaultLayout.examColumnCount
+                                                    omrWidthCm = defaultLayout.omrWidthCm
+                                                    omrPlacement = defaultLayout.omrPlacementEnum()
+                                                    labelPlacements = QuizTemplate.sanitizeLabelPlacements(defaultLayout.labelPlacements)
+                                                    omrFieldCfg = defaultLayout.omrFieldConfig
+                                                },
+                                                label = { Text(s.defaultLayoutActiveBadge, style = MaterialTheme.typography.labelSmall) },
+                                                modifier = Modifier.testTag("editor_apply_default_layout_chip")
+                                            )
+                                        }
+                                        savedTemplates.forEach { tpl ->
+                                            FilterChip(
+                                                selected = false,
+                                                onClick = {
+                                                    examPageCount = tpl.examPageCount
+                                                    examColumnCount = tpl.examColumnCount
+                                                    omrWidthCm = tpl.omrWidthCm
+                                                    omrPlacement = tpl.omrPlacementEnum()
+                                                    labelPlacements = QuizTemplate.sanitizeLabelPlacements(tpl.labelPlacements)
+                                                    omrFieldCfg = tpl.omrFieldConfig
+                                                },
+                                                label = { Text(tpl.name, style = MaterialTheme.typography.labelSmall) },
+                                                modifier = Modifier.testTag("editor_apply_template_${tpl.id}")
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = s.omrCustomizeFieldsSubtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            omrFieldCfg = OmrFieldConfig(
+                                                customTitleLabel = omrFieldCfg.customTitleLabel,
+                                                customNameLabel = omrFieldCfg.customNameLabel,
+                                                customIdLabel = omrFieldCfg.customIdLabel,
+                                                customScoreLabel = omrFieldCfg.customScoreLabel
+                                            )
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.testTag("editor_omr_preset_all")
+                                    ) {
+                                        Text(s.omrPresetShowAll, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            omrFieldCfg = OmrFieldConfig(
+                                                showSchoolName = false,
+                                                showTitle = false,
+                                                showCode = false,
+                                                showSubject = false,
+                                                showExamTime = false,
+                                                showQuestionSummary = false,
+                                                showStudentName = false,
+                                                showStudentId = false,
+                                                showScoreBox = false,
+                                                showColumnHeaders = false,
+                                                showQuestionNumbers = false,
+                                                showBubbleLetters = false,
+                                                customTitleLabel = omrFieldCfg.customTitleLabel,
+                                                customNameLabel = omrFieldCfg.customNameLabel,
+                                                customIdLabel = omrFieldCfg.customIdLabel,
+                                                customScoreLabel = omrFieldCfg.customScoreLabel
+                                            )
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.testTag("editor_omr_preset_minimal")
+                                    ) {
+                                        Text(s.omrPresetMinimal, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+
+                                val omrToggles = listOf(
+                                    Triple("editor_omr_toggle_school", s.omrFieldSchoolName, omrFieldCfg.showSchoolName to { v: Boolean -> omrFieldCfg = omrFieldCfg.copy(showSchoolName = v) }),
+                                    Triple("editor_omr_toggle_title", s.omrFieldExamTitle, omrFieldCfg.showTitle to { v: Boolean -> omrFieldCfg = omrFieldCfg.copy(showTitle = v) }),
+                                    Triple("editor_omr_toggle_code", s.omrFieldTemplateCode, omrFieldCfg.showCode to { v: Boolean -> omrFieldCfg = omrFieldCfg.copy(showCode = v) }),
+                                    Triple("editor_omr_toggle_subject", s.omrFieldSubject, omrFieldCfg.showSubject to { v: Boolean -> omrFieldCfg = omrFieldCfg.copy(showSubject = v) }),
+                                    Triple("editor_omr_toggle_curriculum", s.omrFieldCurriculum, omrFieldCfg.showCurriculum to { v: Boolean -> omrFieldCfg = omrFieldCfg.copy(showCurriculum = v) }),
+                                    Triple("editor_omr_toggle_time", s.omrFieldExamTime, omrFieldCfg.showExamTime to { v: Boolean -> omrFieldCfg = omrFieldCfg.copy(showExamTime = v) }),
+                                    Triple("editor_omr_toggle_summary", s.omrFieldQuestionSummary, omrFieldCfg.showQuestionSummary to { v: Boolean -> omrFieldCfg = omrFieldCfg.copy(showQuestionSummary = v) }),
+                                    Triple("editor_omr_toggle_name", s.omrFieldStudentName, omrFieldCfg.showStudentName to { v: Boolean -> omrFieldCfg = omrFieldCfg.copy(showStudentName = v) }),
+                                    Triple("editor_omr_toggle_id", s.omrFieldStudentId, omrFieldCfg.showStudentId to { v: Boolean -> omrFieldCfg = omrFieldCfg.copy(showStudentId = v) }),
+                                    Triple("editor_omr_toggle_score", s.omrFieldScoreBox, omrFieldCfg.showScoreBox to { v: Boolean -> omrFieldCfg = omrFieldCfg.copy(showScoreBox = v) }),
+                                    Triple("editor_omr_toggle_headers", s.omrFieldColHeaders, omrFieldCfg.showColumnHeaders to { v: Boolean -> omrFieldCfg = omrFieldCfg.copy(showColumnHeaders = v) }),
+                                    Triple("editor_omr_toggle_qnums", s.omrFieldQuestionNums, omrFieldCfg.showQuestionNumbers to { v: Boolean -> omrFieldCfg = omrFieldCfg.copy(showQuestionNumbers = v) }),
+                                    Triple("editor_omr_toggle_letters", s.omrFieldBubbleLetters, omrFieldCfg.showBubbleLetters to { v: Boolean -> omrFieldCfg = omrFieldCfg.copy(showBubbleLetters = v) })
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    omrToggles.forEach { (tag, label, statePair) ->
+                                        val (enabled, updater) = statePair
+                                        FilterChip(
+                                            selected = enabled,
+                                            onClick = { updater(!enabled) },
+                                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                            modifier = Modifier.testTag(tag)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

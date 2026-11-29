@@ -130,8 +130,9 @@ object UiConfig {
         val PagePresets = listOf(1, 2, 3, 4, 5, 6)
 
         const val MinOmrWidthCm = 8.0f
-        const val MaxOmrWidthCm = 9.0f
-        val OmrWidthPresetsCm = listOf(8.0f, 8.5f, 9.0f)
+        const val DefaultOmrWidthCm = 8.5f
+        const val MaxOmrWidthCm = 9.5f
+        val OmrWidthPresetsCm = listOf(8.0f, 8.5f, 9.0f, 9.5f)
 
         const val MinPoints = 0.25
         const val MaxPoints = 100.0
@@ -402,7 +403,8 @@ object UiStateSavers {
                     out[id] = zone
                 }
             }
-            out
+            if (out.isEmpty()) com.example.data.model.defaultExamLabelPlacements()
+            else com.example.data.model.QuizTemplate.sanitizeLabelPlacements(out)
         }
     )
 
@@ -418,6 +420,7 @@ object UiStateSavers {
                 put("showStudentName", cfg.showStudentName)
                 put("showStudentId", cfg.showStudentId)
                 put("showScoreBox", cfg.showScoreBox)
+                put("showCurriculum", cfg.showCurriculum)
                 put("showColumnHeaders", cfg.showColumnHeaders)
                 put("showQuestionNumbers", cfg.showQuestionNumbers)
                 put("showBubbleLetters", cfg.showBubbleLetters)
@@ -440,6 +443,7 @@ object UiStateSavers {
                     showStudentName = o.optBoolean("showStudentName", true),
                     showStudentId = o.optBoolean("showStudentId", true),
                     showScoreBox = o.optBoolean("showScoreBox", false),
+                    showCurriculum = o.optBoolean("showCurriculum", false),
                     showColumnHeaders = o.optBoolean("showColumnHeaders", true),
                     showQuestionNumbers = o.optBoolean("showQuestionNumbers", true),
                     showBubbleLetters = o.optBoolean("showBubbleLetters", true),
