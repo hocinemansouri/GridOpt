@@ -1,6 +1,7 @@
 package com.example.data.local
 
 import com.example.data.model.CustomQuestionType
+import com.example.data.model.ExamHistoryEntry
 import com.example.data.model.QuizTemplate
 import com.example.data.model.RosterStudent
 import com.example.data.model.ScanResult
@@ -409,4 +410,152 @@ class LocalOptiGradeRepository(
             Result.failure(e)
         }
     }
+
+    // -------------------------------------------------------------------------
+    // Exam History Log
+    // -------------------------------------------------------------------------
+
+    fun observeExamHistory(): Flow<List<ExamHistoryEntry>> =
+        dao.observeExamHistory()
+            .map { list -> list.map { it.toDomain() } }
+            .flowOn(Dispatchers.Default)
+
+    suspend fun getAllExamHistoryOnce(): List<ExamHistoryEntry> {
+        val raw = dao.getAllExamHistoryOnce()
+        return withContext(Dispatchers.Default) { raw.map { it.toDomain() } }
+    }
+
+    suspend fun recordExamHistory(entry: ExamHistoryEntry): Result<String> {
+        return try {
+            val now = System.currentTimeMillis()
+            val id = entry.id.ifBlank { UUID.randomUUID().toString() }
+            val entity = ExamHistoryEntity.fromDomain(entry, id, now)
+            dao.upsertExamHistory(entity)
+            Result.success(id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteExamHistory(entryId: String): Result<Unit> {
+        return try {
+            require(entryId.isNotBlank()) { "History entry ID is required." }
+            dao.deleteExamHistoryById(entryId)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearExamHistory(): Result<Unit> {
+        return try {
+            dao.clearAllExamHistory()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Full Backup & Restore (Google Drive / Local JSON Archive)
+    // -------------------------------------------------------------------------
+
+    suspend fun exportDatabaseBackupSnapshot(): com.example.backup.OptiGradeBackupSnapshot {
+        val customTypes = getAllCustomQuestionTypesOnce()
+        val quizzes = getAllQuizzesOnce()
+        val classes = getAllClassesOnce()
+        val students = getAllStudentsOnce()
+        val results = getAllResultsOnce()
+        val history = getAllExamHistoryOnce()
+        return com.example.backup.OptiGradeBackupSnapshot(
+            exportedAtMillis = System.currentTimeMillis(),
+            customTypes = customTypes,
+            quizzes = quizzes,
+            schoolClasses = classes,
+            rosterStudents = students,
+            scanResults = results,
+            examHistory = history
+        )
+    }
+
+    suspend fun restoreBackupSnapshot(
+        snapshot: com.example.backup.OptiGradeBackupSnapshot
+    ): Result<com.example.backup.BackupRestoreCounts> {
+        return try {
+            val now = System.currentTimeMillis()
+            val mapped = withContext(Dispatchers.Default) {
+                val customTypeEntities = snapshot.customTypes
+                    .filter { it.id.isNotBlank() }
+                    .map { CustomQuestionTypeEntity.fromDomain(it, it.id, now) }
+
+                val classEntities = snapshot.schoolClasses
+                    .filter { it.id.isNotBlank() && it.name.isNotBlank() }
+                    .map { SchoolClassEntity.fromDomain(it, it.id, now) }
+                val classIds = classEntities.map { it.id }.toSet()
+
+                val studentEntities = snapshot.rosterStudents
+                    .filter { it.id.isNotBlank() && it.classId in classIds && it.fullName.isNotBlank() }
+                    .map { RosterStudentEntity.fromDomain(it, it.id, now) }
+
+                val quizEntities = snapshot.quizzes
+                    .filter { it.id.isNotBlank() && it.title.isNotBlank() }
+                    .map { QuizEntity.fromDomain(it, it.id, now) }
+                val quizIds = quizEntities.map { it.id }.toSet()
+
+                val resultEntities = snapshot.scanResults
+                    .filter { it.id.isNotBlank() && it.quizId in quizIds }
+                    .map { ScanResultEntity.fromDomain(it, it.id, now) }
+
+                val historyEntities = snapshot.examHistory
+                    .filter { it.id.isNotBlank() }
+                    .map { ExamHistoryEntity.fromDomain(it, it.id, now) }
+
+                BackupEntityBundle(
+                    customTypes = customTypeEntities,
+                    classes = classEntities,
+                    students = studentEntities,
+                    quizzes = quizEntities,
+                    results = resultEntities,
+                    history = historyEntities
+                )
+            }
+            dao.restoreBackupBundle(
+                customTypes = mapped.customTypes,
+                classes = mapped.classes,
+                students = mapped.students,
+                quizzes = mapped.quizzes,
+                results = mapped.results,
+                history = mapped.history
+            )
+            Result.success(
+                com.example.backup.BackupRestoreCounts(
+                    quizzesCount = mapped.quizzes.size,
+                    resultsCount = mapped.results.size,
+                    classesCount = mapped.classes.size,
+                    studentsCount = mapped.students.size,
+                    customTypesCount = mapped.customTypes.size,
+                    historyCount = mapped.history.size
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private data class BackupEntityBundle(
+        val customTypes: List<CustomQuestionTypeEntity>,
+        val classes: List<SchoolClassEntity>,
+        val students: List<RosterStudentEntity>,
+        val quizzes: List<QuizEntity>,
+        val results: List<ScanResultEntity>,
+        val history: List<ExamHistoryEntity>
+    )
 }

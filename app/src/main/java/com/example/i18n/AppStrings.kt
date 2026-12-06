@@ -257,6 +257,10 @@ class AppStrings(
     val requirePinTitle: String,
     val requirePinSubtitle: String,
     val browserPinLabel: String,
+    val pinTooShortHint: String,
+    val duplicateStudentWarning: String,
+    val batchDuplicateWarning: String,
+    val batchScanOrderWarning: String,
     val deviceAddressesTitle: String,
     val refreshBtn: String,
     val hostNetworkTip: String,
@@ -468,6 +472,101 @@ class AppStrings(
     val batchEmptyHint: String get() = if (isArabic) "وجّه الكاميرا نحو الورقة الأولى أو استورد عدة صور لبدء طابور الدفعة." else "Point camera at Sheet #1 or import multiple photos to start queuing."
     val pendingBatchBannerFormat: String get() = if (isArabic) localizedDigits("توجد %d ورقة مصححة في طابور المسح المتتابع بانتظار المزامنة مع التحليلات.") else "%d scanned sheet(s) queued in Batch Mode ready to sync into Analytics."
     val syncBatchNowBtn: String get() = if (isArabic) "مزامنة (%d)" else "Sync Batch (%d)"
+    val batchScanBtn: String get() = if (isArabic) "مسح متتابع" else "Batch Scan"
+    val pauseBatchBtn: String get() = if (isArabic) "إيقاف مؤقت" else "Pause"
+    val resumeBatchBtn: String get() = if (isArabic) "استئناف" else "Resume"
+    val batchPausedPill: String get() = if (isArabic) "المسح المتتابع متوقف مؤقتاً" else "Batch Paused • Tap Resume"
+    val retrySheetBtn: String get() = if (isArabic) "إعادة" else "Retry"
+    val clearFailedBtn: String get() = if (isArabic) "إزالة الفاشلة" else "Clear Failed"
+
+    // Exam History
+    val navExamHistory: String get() = if (isArabic) "السجل" else "History"
+    val examHistoryHeading: String get() = if (isArabic) "سجل الاختبارات والدفعات" else "Exam & Scan History"
+    val examHistorySubtitle: String get() = if (isArabic) "تتبع إنشاء الاختبارات، تصدير Word/PDF، المسح الفردي، وجلسات المسح المتتابع مع الإحصائيات." else "Timeline of exam templates, Word/PDF exports, single scans, and batch grading sessions."
+    val noExamHistoryTitle: String get() = if (isArabic) "لا يوجد سجل اختبارات بعد" else "No Exam History Yet"
+    val noExamHistorySubtitle: String get() = if (isArabic) "أنشئ اختباراً أو صدّر ملف Word/PDF أو امسح أوراق الطلبة لبناء السجل تلقائياً." else "Create an exam, export a Word/PDF paper, or grade sheets to build your timeline."
+    val historyFilterAll: String get() = if (isArabic) "الكل" else "All"
+    val historyFilterScans: String get() = if (isArabic) "المسح والدفعات" else "Scans & Batches"
+    val historyFilterExports: String get() = if (isArabic) "Word و PDF" else "Exports"
+    val historyFilterExams: String get() = if (isArabic) "الاختبارات" else "Exams"
+    val searchHistoryPlaceholder: String get() = if (isArabic) "ابحث بعنوان الاختبار أو الرمز أو القسم..." else "Search title, code, class, or subject..."
+    val clearHistoryBtn: String get() = if (isArabic) "مسح السجل" else "Clear History"
+    val clearHistoryConfirmTitle: String get() = if (isArabic) "مسح سجل الاختبارات؟" else "Clear Exam History?"
+    val clearHistoryConfirmBody: String get() = if (isArabic) "سيتم حذف سجل الأحداث فقط ولن تتأثر الاختبارات أو درجات الطلبة." else "This removes timeline entries only. Your exams and student results stay safe."
+    val historyEventCreated: String get() = if (isArabic) "إنشاء اختبار" else "Exam Created"
+    val historyEventUpdated: String get() = if (isArabic) "تحديث اختبار" else "Exam Updated"
+    val historyEventSingleScan: String get() = if (isArabic) "تصحيح ورقة" else "Sheet Graded"
+    val historyEventBatchScan: String get() = if (isArabic) "جلسة مسح متتابع" else "Batch Session"
+    val historyEventExportDocx: String get() = if (isArabic) "تصدير Word (.docx)" else "Exported Word (.docx)"
+    val historyEventExportPdf: String get() = if (isArabic) "تصدير A4 PDF" else "Exported A4 PDF"
+    val historyEventExportOmr: String get() = if (isArabic) "تصدير قالب OMR" else "Exported OMR Sheet"
+    val historyEventVersions: String get() = if (isArabic) "توليد نماذج مخلوطة" else "Shuffled Versions"
+    val historyTotalEventsLabel: String get() = if (isArabic) "إجمالي الأحداث" else "Events"
+    val historyBatchSessionsLabel: String get() = if (isArabic) "جلسات الدفعات" else "Batches"
+    val historySheetsGradedLabel: String get() = if (isArabic) "الأوراق المصححة" else "Sheets"
+    val historyOpenAnalytics: String get() = if (isArabic) "التحليلات" else "Analytics"
+    val historyOpenResults: String get() = if (isArabic) "النتائج" else "Results"
+    val historyDeletedExamTag: String get() = if (isArabic) "مؤرشف" else "Archived"
+    val sheetsUnitShort: String get() = if (isArabic) "ورقة" else "sheets"
+    val meanShortLabel: String get() = if (isArabic) "المتوسط" else "Mean"
+    val passShortLabel: String get() = if (isArabic) "النجاح" else "Pass"
+
+    // Google Drive & Reinstall-Safe Backup
+    val driveBackupSectionTitle: String get() = if (isArabic) "النسخ الاحتياطي السحابي (Google Drive)" else "Google Drive Cloud Backup"
+    val driveBackupSectionSubtitle: String get() = if (isArabic) "احفظ الاختبارات والأقسام ونتائج الطلبة على Google Drive حتى لا تفقد بياناتك عند إعادة تثبيت التطبيق." else "Save your exams, rosters, and student grades to Google Drive so data survives app reinstalls."
+    val driveConnectedLabel: String get() = if (isArabic) "الحساب المتصل" else "Connected Account"
+    val driveNotConnectedLabel: String get() = if (isArabic) "غير متصل بحساب Google بعد" else "Not connected to Google Drive yet"
+    val driveConnectBtn: String get() = if (isArabic) "ربط Google Drive" else "Connect Google Drive"
+    val driveDisconnectBtn: String get() = if (isArabic) "فصل" else "Disconnect"
+    val driveBackupNowBtn: String get() = if (isArabic) "نسخ احتياطي الآن" else "Back Up Now"
+    val driveRestoreNowBtn: String get() = if (isArabic) "استعادة من Drive" else "Restore from Drive"
+    val driveAutoBackupTitle: String get() = if (isArabic) "نسخ احتياطي تلقائي" else "Auto Back Up on Changes"
+    val driveAutoBackupSubtitle: String get() = if (isArabic) "مزامنة التغييرات تلقائياً مع Google Drive بعد كل تعديل أو تصحيح" else "Automatically update your Drive backup after grading or editing exams"
+    val driveLastBackupPrefix: String get() = if (isArabic) "آخر نسخة احتياطية" else "Last backup"
+    val driveNeverBackedUp: String get() = if (isArabic) "لم يتم إنشاء نسخة سحابية بعد" else "No cloud backup recorded yet"
+    val driveSyncingLabel: String get() = if (isArabic) "جاري المزامنة مع Google Drive..." else "Syncing with Google Drive..."
+    val driveExportJsonBtn: String get() = if (isArabic) "حفظ ملف نسخة (.json)" else "Save Backup File"
+    val driveImportJsonBtn: String get() = if (isArabic) "استعادة من ملف" else "Restore from File"
+    val driveFileFallbackHint: String get() = if (isArabic) "يمكنك أيضاً حفظ أو استعادة ملف .json مباشرة عبر مجلد Google Drive أو ذاكرة الجهاز." else "You can also save or restore a .json archive directly into your Google Drive folder or storage."
+    val driveConfirmRestoreTitle: String get() = if (isArabic) "استعادة البيانات من النسخة الاحتياطية؟" else "Restore Backup Data?"
+    val driveConfirmRestoreBody: String get() = if (isArabic) "سيتم دمج واستعادة جميع الاختبارات والأقسام والطلبة والنتائج وسجل الاختبارات من نسختك الاحتياطية." else "This will restore and merge all exams, rosters, graded results, custom question types, and exam history."
+
+    // Exam sharing (sender). Body getters: the constructor is near the JVM/DEX 255-argument limit.
+    val shareExamTitle: String get() = if (isArabic) "مشاركة الاختبار" else "Share exam"
+    val shareVersionsLabel: String get() = if (isArabic) "النماذج المراد إرسالها" else "Versions to send"
+    val sendAsFileBtn: String get() = if (isArabic) "إرسال كملف" else "Send as a file"
+    val showQrCodeBtn: String get() = if (isArabic) "عرض رمز QR" else "Show QR code"
+    val shareAnswersWarning: String get() = if (isArabic) "يمكن لأي شخص لديه هذا الملف أو الرمز رؤية الإجابات." else "Anyone with this file or code can see the answers."
+    val includesVersionsFormat: String get() = if (isArabic) "يشمل النماذج %s" else "Includes versions %s"
+    val versionOfFormat: String get() = if (isArabic) "النموذج %s (%d من %d)" else "Version %s (%d of %d)"
+    val versionLabelFormat: String get() = if (isArabic) "النموذج %s" else "Version %s"
+    val unkeyedQuestionFormat: String get() = if (isArabic) "لم تُحدَّد إجابة للسؤال: %s" else "Question %s has no answer yet"
+    val unkeyedQuestionsFormat: String get() = if (isArabic) "لم تُحدَّد إجابة للأسئلة: %s" else "Questions %s have no answer yet"
+    val qrTooBigMessage: String get() = if (isArabic) "هذا الاختبار أكبر من أن يتّسع له رمز. أرسله كملف بدلاً من ذلك." else "This exam is too big for a code. Send it as a file instead."
+    val qrCodeImageDesc: String get() = if (isArabic) "رمز QR للاختبار" else "Exam QR code"
+    val listSeparator: String get() = if (isArabic) "، " else ", "
+
+    // Exam sharing (receiver). Body getters too, for the same reason.
+    val importExamTitle: String get() = if (isArabic) "استيراد اختبار" else "Import exam"
+    val importFromFileBtn: String get() = if (isArabic) "من ملف" else "From a file"
+    val scanExamCodeBtn: String get() = if (isArabic) "مسح رمز اختبار" else "Scan an exam code"
+    val scanExamCodeHint: String get() = if (isArabic) "وجّه الكاميرا نحو رمز الاختبار على الهاتف الآخر" else "Point the camera at the exam code on the other phone"
+    val scanExamCodeCameraRationale: String get() = if (isArabic) "يستخدم OptiGrade الكاميرا لقراءة رمز الاختبار." else "OptiGrade uses the camera to read the exam code."
+    val notAnExamCodeMessage: String get() = if (isArabic) "هذا ليس رمز اختبار OptiGrade" else "This isn't an OptiGrade exam code"
+    val scanNextVersionBtn: String get() = if (isArabic) "مسح النموذج التالي" else "Scan the next version"
+    val answerKeyIncluded: String get() = if (isArabic) "يتضمن مفتاح الإجابة" else "Answer key included"
+    val examAlreadyHereMessage: String get() = if (isArabic) "هذا الاختبار موجود لديك مسبقًا" else "You already have this exam"
+    // The Arabic is a label plus numbers, so it reads right for any count.
+    fun versionsAlreadyHereMessage(here: Int, total: Int): String =
+        if (isArabic) {
+            formatText("النماذج الموجودة مسبقًا على هذا الهاتف: %d من %d", here, total)
+        } else {
+            formatText("%d of these %d versions are already on this phone", here, total)
+        }
+    val gradedSheetsKeepScoresWarning: String get() = if (isArabic) "الأوراق التي صحّحتها سابقًا تحتفظ بدرجاتها القديمة" else "Sheets you already graded keep their old scores"
+    val importBtn: String get() = if (isArabic) "استيراد" else "Import"
+    val replaceMyCopyBtn: String get() = if (isArabic) "استبدال نسختي" else "Replace my copy"
+    val keepBothBtn: String get() = if (isArabic) "الاحتفاظ بالنسختين" else "Keep both"
 }
 
 val EnStrings = AppStrings(
@@ -711,6 +810,10 @@ val EnStrings = AppStrings(
     requirePinTitle = "Require Access PIN",
     requirePinSubtitle = "Prompt computer browsers for a PIN before viewing student grades",
     browserPinLabel = "Browser PIN (digits)",
+    pinTooShortHint = "Use 4-8 digits. A shorter PIN is not saved; the current one stays active.",
+    duplicateStudentWarning = "This student already has a result for this exam. Saving keeps both.",
+    batchDuplicateWarning = "Already has a result",
+    batchScanOrderWarning = "Name set by scan order: check it",
     deviceAddressesTitle = "Available Device Addresses",
     refreshBtn = "Refresh",
     hostNetworkTip = "Tip: Connect your computer and phone to the same Wi-Fi or Hotspot, then open the URL above in Chrome, Edge, or Safari.",
@@ -964,6 +1067,10 @@ private fun createArabicStrings(numeralStyle: ArabicNumeralStyle): AppStrings {
     requirePinTitle = "تفعيل رمز مرور PIN",
     requirePinSubtitle = "طلب رمز PIN من متصفح الكمبيوتر قبل عرض الدرجات",
     browserPinLabel = "رمز PIN (أرقام)",
+    pinTooShortHint = "استخدم من 4 إلى 8 أرقام. الرمز الأقصر لا يُحفظ ويبقى الرمز الحالي فعّالاً.",
+    duplicateStudentWarning = "لهذا الطالب نتيجة سابقة في هذا الاختبار. الحفظ يُبقي النتيجتين.",
+    batchDuplicateWarning = "له نتيجة سابقة",
+    batchScanOrderWarning = "الاسم حسب ترتيب المسح: تحقّق منه",
     deviceAddressesTitle = "عناوين الجهاز المتاحة",
     refreshBtn = "تحديث",
     hostNetworkTip = "تلميح: أوصل الكمبيوتر والهاتف بنفس شبكة Wi-Fi أو نقطة الاتصال، ثم افتح الرابط أعلاه في المتصفح.",

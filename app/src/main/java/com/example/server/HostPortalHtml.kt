@@ -1,7 +1,8 @@
 package com.example.server
 
 internal object HostPortalHtml {
-    fun renderPinPromptHtml(wrongPin: Boolean): String = """
+    /** [lockedOutSeconds] > 0 shows the wrong-PIN lockout message instead of the incorrect-PIN one. */
+    fun renderPinPromptHtml(wrongPin: Boolean, lockedOutSeconds: Long = 0L): String = """
         <!doctype html>
         <html lang="en">
         <head>
@@ -24,7 +25,12 @@ internal object HostPortalHtml {
             <p>Enter the host PIN shown on your mobile device to access exam builder, templates, and results.</p>
             <input name="pin" type="password" inputmode="numeric" placeholder="PIN" autofocus required />
             <button type="submit">Unlock Portal</button>
-            ${if (wrongPin) """<div class="err">Incorrect PIN. Check the OptiGrade Host screen.</div>""" else ""}
+            ${when {
+                lockedOutSeconds > 0L ->
+                    """<div class="err">Too many wrong PINs. Try again in $lockedOutSeconds seconds.</div>"""
+                wrongPin -> """<div class="err">Incorrect PIN. Check the OptiGrade Host screen.</div>"""
+                else -> ""
+            }}
           </form>
         </body>
         </html>
@@ -698,7 +704,7 @@ internal object HostPortalHtml {
       const answerKey = {};
       for (let i = 1; i <= qCount; i++) {
         questionTypes[String(i)] = 'MULTI_CHOICE';
-        answerKey[String(i)] = ['A'];
+        answerKey[String(i)] = []; // unset until the teacher picks the answer
       }
       const defLay = hostSettings.defaultLayout || null;
       return {
@@ -933,7 +939,7 @@ internal object HostPortalHtml {
         if (!draft.questionTypes[k]) draft.questionTypes[k] = 'MULTI_CHOICE';
         if (!draft.answerKey[k] && draft.questionTypes[k] !== 'TEXT_ANSWER') {
           const fmt = resolveQuestionFormat(i);
-          if (fmt.options.length) draft.answerKey[k] = [fmt.options[0]];
+          draft.answerKey[k] = [];
         }
       }
       if (activeQ > nextCnt) activeQ = nextCnt;
@@ -948,7 +954,7 @@ internal object HostPortalHtml {
       const k = String(draft.questionCount);
       draft.questionTypes[k] = draft.questionTypes[String(activeQ)] || 'MULTI_CHOICE';
       const fmt = resolveQuestionFormat(draft.questionCount);
-      if (!fmt.isTextAnswer && fmt.options.length) draft.answerKey[k] = [fmt.options[0]];
+      draft.answerKey[k] = [];
       activeQ = draft.questionCount;
       setDirty(true);
       renderQuestionsEditor();
@@ -977,7 +983,7 @@ internal object HostPortalHtml {
         draft.answerKey[k] = [];
       } else {
         const cur = (draft.answerKey[k] || []).filter(o => fmt.options.includes(o));
-        draft.answerKey[k] = cur.length ? (fmt.allowMultiple ? cur : [cur[0]]) : [fmt.options[0]];
+        draft.answerKey[k] = fmt.allowMultiple ? cur : cur.slice(0, 1);
       }
       if (rerender) {
         setDirty(true);

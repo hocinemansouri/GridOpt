@@ -297,26 +297,35 @@ fun ClassesScreen(
                                 selectedClass?.id == cls.id ||
                                 (q.isNotEmpty() && displayedStudents.isNotEmpty())
                             item(key = "class_hdr_${cls.id}", contentType = "class_header") {
-                                ClassRosterHeaderCard(
-                                    schoolClass = cls,
-                                    displayedStudentCount = displayedStudents.size,
-                                    isSelected = selectedClass?.id == cls.id,
-                                    isExpanded = isExpanded,
-                                    onToggleExpand = {
+                                val onToggleExpandCb = remember(cls.id) {
+                                    {
                                         onSelectClass(cls.id)
                                         expandedClassIds = if (cls.id in expandedClassIds) {
                                             expandedClassIds - cls.id
                                         } else {
                                             expandedClassIds + cls.id
                                         }
-                                    },
-                                    onScanClass = { onScanClass(cls) },
-                                    onEditClass = { editingClassId = cls.id },
-                                    onDeleteClass = { deletingClassId = cls.id },
-                                    onAddStudent = {
+                                    }
+                                }
+                                val onScanClassCb = remember(cls) { { onScanClass(cls) } }
+                                val onEditClassCb = remember(cls.id) { { editingClassId = cls.id } }
+                                val onDeleteClassCb = remember(cls.id) { { deletingClassId = cls.id } }
+                                val onAddStudentCb = remember(cls.id) {
+                                    {
                                         studentEditorClassId = cls.id
                                         studentEditorStudentId = null
                                     }
+                                }
+                                ClassRosterHeaderCard(
+                                    schoolClass = cls,
+                                    displayedStudentCount = displayedStudents.size,
+                                    isSelected = selectedClass?.id == cls.id,
+                                    isExpanded = isExpanded,
+                                    onToggleExpand = onToggleExpandCb,
+                                    onScanClass = onScanClassCb,
+                                    onEditClass = onEditClassCb,
+                                    onDeleteClass = onDeleteClassCb,
+                                    onAddStudent = onAddStudentCb
                                 )
                             }
                             if (isExpanded) {
@@ -343,14 +352,18 @@ fun ClassesScreen(
                                         key = { _, st -> "student_${cls.id}_${st.id}" },
                                         contentType = { _, _ -> "student_row" }
                                     ) { idx, st ->
+                                        val onEditStudentCb = remember(cls.id, st.id) {
+                                            {
+                                                studentEditorClassId = cls.id
+                                                studentEditorStudentId = st.id
+                                            }
+                                        }
+                                        val onDeleteStudentCb = remember(st.id) { { deletingStudentId = st.id } }
                                         StudentRosterRowCard(
                                             index = idx + 1,
                                             student = st,
-                                            onEdit = {
-                                                studentEditorClassId = cls.id
-                                                studentEditorStudentId = st.id
-                                            },
-                                            onDelete = { deletingStudentId = st.id }
+                                            onEdit = onEditStudentCb,
+                                            onDelete = onDeleteStudentCb
                                         )
                                     }
                                 }

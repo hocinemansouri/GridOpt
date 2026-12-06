@@ -94,7 +94,10 @@ object WordDocxExporter {
             omrEmuH = 0L
         }
 
-        val docXml = buildDocumentXml(
+        val footerPlacement = placements[ExamLabelId.PAGE_NUMBER] ?: ExamLabelZone.FOOTER_RIGHT
+        val includeFooter = footerPlacement != ExamLabelZone.HIDDEN
+
+        val docResult = buildDocumentXml(
             quiz = effectiveQuiz,
             school = school,
             subject = subject,
@@ -106,7 +109,8 @@ object WordDocxExporter {
             includeOmrImage = omrPngBytes != null,
             omrEmuW = omrEmuW,
             omrEmuH = omrEmuH,
-            includeAnswerKeyPage = includeAnswerKeyPage
+            includeAnswerKeyPage = includeAnswerKeyPage,
+            includeFooter = includeFooter
         )
 
         val baos = ByteArrayOutputStream()
@@ -117,19 +121,51 @@ object WordDocxExporter {
                 zip.closeEntry()
             }
 
-            putText("[Content_Types].xml", buildContentTypesXml(includePng = omrPngBytes != null))
+            putText(
+                "[Content_Types].xml",
+                buildContentTypesXml(
+                    includePng = omrPngBytes != null,
+                    includeNumbering = docResult.alphaListNumIds.isNotEmpty(),
+                    includeFooter = includeFooter
+                )
+            )
             putText("_rels/.rels", ROOT_RELS_XML)
             putText("word/styles.xml", buildStylesXml(hasArabic))
-            putText("word/_rels/document.xml.rels", buildDocumentRelsXml(includeOmrImage = omrPngBytes != null))
+            if (docResult.alphaListNumIds.isNotEmpty()) {
+                putText("word/numbering.xml", buildNumberingXml(docResult.alphaListNumIds, hasArabic))
+            }
+            if (includeFooter) {
+                putText(
+                    "word/footer1.xml",
+                    buildFooterXml(
+                        quiz = effectiveQuiz,
+                        hasArabic = hasArabic,
+                        zone = footerPlacement
+                    )
+                )
+            }
+            putText(
+                "word/_rels/document.xml.rels",
+                buildDocumentRelsXml(
+                    includeOmrImage = omrPngBytes != null,
+                    includeNumbering = docResult.alphaListNumIds.isNotEmpty(),
+                    includeFooter = includeFooter
+                )
+            )
             if (omrPngBytes != null) {
                 zip.putNextEntry(ZipEntry("word/media/omr_sheet.png"))
                 zip.write(omrPngBytes)
                 zip.closeEntry()
             }
-            putText("word/document.xml", docXml)
+            putText("word/document.xml", docResult.xml)
         }
         return baos.toByteArray()
     }
+
+    private data class BuiltDocXml(
+        val xml: String,
+        val alphaListNumIds: List<Int>
+    )
 
     private fun buildDocumentXml(
         quiz: QuizTemplate,
@@ -143,9 +179,13 @@ object WordDocxExporter {
         includeOmrImage: Boolean,
         omrEmuW: Long,
         omrEmuH: Long,
-        includeAnswerKeyPage: Boolean
-    ): String {
+        includeAnswerKeyPage: Boolean,
+        includeFooter: Boolean
+    ): BuiltDocXml {
         val sb = StringBuilder()
+        val alphaListNumIds = mutableListOf<Int>()
+        var nextNumId = 1
+
         sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         sb.append(
             """<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" """ +
@@ -157,7 +197,6 @@ object WordDocxExporter {
         sb.append("<w:body>")
 
         val bidiTag = if (hasArabic) "<w:bidi/>" else ""
-        val rtlRunTag = if (hasArabic) "<w:rtl/>" else ""
         val displayExamTime = if (hasArabic) {
             when (examTime.trim().lowercase(Locale.US)) {
                 "60 min", "60 دقيقة", "1 hour", "1 hr" -> "ساعة واحدة"
@@ -195,16 +234,22 @@ object WordDocxExporter {
         }.trimEnd(':', '：')
 
         fun headerTextFor(id: ExamLabelId): String = when (id) {
-            ExamLabelId.SCHOOL_NAME -> school
+            ExamLabelId.SCHOOL_NAME -> school.ifBlank {
+                if (hasArabic) "المدرسة: ______________________" else "School: ______________________"
+            }
             ExamLabelId.EXAM_TITLE -> fieldCfg.customTitleLabel.trim().ifBlank {
                 quiz.title.ifBlank { if (hasArabic) "نموذج اختبار" else "Examination Paper" }
             }
             ExamLabelId.SUBJECT -> if (subject.isNotBlank()) {
                 if (hasArabic) "المادة: $subject" else "Subject: $subject"
-            } else ""
+            } else {
+                if (hasArabic) "المادة: ________________" else "Subject: ________________"
+            }
             ExamLabelId.EXAM_TIME -> if (displayExamTime.isNotBlank()) {
                 if (hasArabic) "المدة: ${arNum(displayExamTime)}" else "Time: $displayExamTime"
-            } else ""
+            } else {
+                if (hasArabic) "المدة: ____________" else "Time: ____________"
+            }
             ExamLabelId.TEMPLATE_CODE -> quiz.templateCode
             ExamLabelId.STUDENT_NAME -> "$customNameLabel: _______________________"
             ExamLabelId.STUDENT_ID -> "$customIdLabel: ______________"
@@ -267,10 +312,15 @@ object WordDocxExporter {
         if (nonEmptyRowIndices.isNotEmpty()) {
             sb.append(
                 """<w:tbl><w:tblPr><w:tblW w:w="9638" w:type="dxa"/>""" +
+                    """<w:tblLayout w:type="fixed"/>""" +
+                    """<w:tblCellMar><w:top w:w="70" w:type="dxa"/><w:left w:w="100" w:type="dxa"/>""" +
+                    """<w:bottom w:w="70" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar>""" +
                     """<w:tblBorders>""" +
-                    """<w:top w:val="single" w:sz="6" w:space="0" w:color="CBD5E1"/>""" +
-                    """<w:bottom w:val="single" w:sz="10" w:space="0" w:color="0D9488"/>""" +
-                    """<w:left w:val="none"/><w:right w:val="none"/><w:insideH w:val="none"/><w:insideV w:val="none"/>""" +
+                    """<w:top w:val="single" w:sz="8" w:space="0" w:color="0D9488"/>""" +
+                    """<w:bottom w:val="single" w:sz="12" w:space="0" w:color="0D9488"/>""" +
+                    """<w:left w:val="single" w:sz="4" w:space="0" w:color="E2E8F0"/>""" +
+                    """<w:right w:val="single" w:sz="4" w:space="0" w:color="E2E8F0"/>""" +
+                    """<w:insideH w:val="none"/><w:insideV w:val="none"/>""" +
                     """</w:tblBorders></w:tblPr>""" +
                     """<w:tblGrid><w:gridCol w:w="3212"/><w:gridCol w:w="3214"/><w:gridCol w:w="3212"/></w:tblGrid>"""
             )
@@ -278,13 +328,17 @@ object WordDocxExporter {
             nonEmptyRowIndices.forEachIndexed { pos, rIdx ->
                 val cols = resolvedRows[rIdx]
                 val topBorderXml = if (rIdx == 2 && pos > 0) {
-                    """<w:tcBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="E2E8F0"/></w:tcBorders>"""
+                    """<w:tcBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/></w:tcBorders>"""
                 } else ""
+                val fillHex = if (rIdx == 2) "F1F5F9" else "F8FAFC"
                 sb.append("<w:tr>")
                 cols.forEachIndexed { cIdx, items ->
-                    sb.append("""<w:tc><w:tcPr><w:tcW w:w="${colWidths[cIdx]}" w:type="dxa"/>$topBorderXml</w:tcPr>""")
+                    sb.append(
+                        """<w:tc><w:tcPr><w:tcW w:w="${colWidths[cIdx]}" w:type="dxa"/>""" +
+                            """<w:shd w:val="clear" w:color="auto" w:fill="$fillHex"/>$topBorderXml</w:tcPr>"""
+                    )
                     if (items.isEmpty()) {
-                        sb.append("<w:p><w:pPr>$bidiTag</w:pPr></w:p>")
+                        sb.append("<w:p><w:pPr>$bidiTag<w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr></w:p>")
                     } else {
                         items.forEach { item ->
                             sb.append(
@@ -325,7 +379,8 @@ object WordDocxExporter {
                     hasArabic = hasArabic,
                     align = "center",
                     spaceBefore = 80,
-                    spaceAfter = 60
+                    spaceAfter = 60,
+                    keepNext = true
                 )
             )
             sb.append(inlineImageParagraphXml(relId = "rIdOmr", cxEmu = omrEmuW, cyEmu = omrEmuH))
@@ -347,12 +402,13 @@ object WordDocxExporter {
                 hasArabic = hasArabic,
                 align = if (hasArabic) "right" else "left",
                 spaceBefore = 180,
-                spaceAfter = 100
+                spaceAfter = 100,
+                keepNext = true,
+                styleId = "Heading1"
             )
         )
 
-        val qCountInt = qCount
-        for (q in 1..qCountInt) {
+        for (q in 1..qCount) {
             val fmt = quiz.resolveQuestionFormat(q)
             val content = quiz.questionContents[q.toString()]
             val promptBody = content?.prompt?.takeIf { it.isNotBlank() }
@@ -373,7 +429,10 @@ object WordDocxExporter {
                     hasArabic = hasArabic,
                     align = if (hasArabic) "right" else "left",
                     spaceBefore = 120,
-                    spaceAfter = 40
+                    spaceAfter = 40,
+                    keepNext = true,
+                    keepLines = true,
+                    styleId = "QuestionPrompt"
                 )
             )
 
@@ -414,25 +473,43 @@ object WordDocxExporter {
                     }
                 }
                 else -> {
-                    fmt.options.forEach { opt ->
-                        val optText = content?.optionTexts?.get(opt)?.takeIf { it.isNotBlank() }
-                            ?: if (hasArabic) "خيار $opt" else "Option $opt"
-                        if (hasArabic) {
-                            sb.append(rtlOptionParagraphXml(opt, optText))
-                        } else {
+                    val isAlphaSequence = fmt.options.isNotEmpty() &&
+                        fmt.options == fmt.options.indices.map { idx -> ('A' + idx).toString() }
+                    if (isAlphaSequence) {
+                        val listNumId = nextNumId++
+                        alphaListNumIds += listNumId
+                        fmt.options.forEach { opt ->
+                            val optText = content?.optionTexts?.get(opt)?.takeIf { it.isNotBlank() }
+                                ?: if (hasArabic) "خيار $opt" else "Option $opt"
                             sb.append(
-                                paragraphXml(
-                                    text = "($opt) $optText",
-                                    bold = false,
-                                    sizeHalfPt = 21,
-                                    colorHex = "334155",
-                                    hasArabic = false,
-                                    align = "left",
-                                    spaceBefore = 10,
-                                    spaceAfter = 25,
-                                    indentDxa = 360
+                                orderedAlphaOptionParagraphXml(
+                                    numId = listNumId,
+                                    optionText = optText,
+                                    hasArabic = hasArabic
                                 )
                             )
+                        }
+                    } else {
+                        fmt.options.forEach { opt ->
+                            val optText = content?.optionTexts?.get(opt)?.takeIf { it.isNotBlank() }
+                                ?: if (hasArabic) "خيار $opt" else "Option $opt"
+                            if (hasArabic) {
+                                sb.append(rtlCustomOptionParagraphXml(opt, optText))
+                            } else {
+                                sb.append(
+                                    paragraphXml(
+                                        text = "$opt. $optText",
+                                        bold = false,
+                                        sizeHalfPt = 21,
+                                        colorHex = "334155",
+                                        hasArabic = false,
+                                        align = "left",
+                                        spaceBefore = 10,
+                                        spaceAfter = 25,
+                                        indentDxa = 540
+                                    )
+                                )
+                            }
                         }
                     }
                 }
@@ -456,10 +533,12 @@ object WordDocxExporter {
                     hasArabic = hasArabic,
                     align = if (hasArabic) "right" else "left",
                     spaceBefore = 80,
-                    spaceAfter = 140
+                    spaceAfter = 140,
+                    keepNext = true,
+                    styleId = "Heading1"
                 )
             )
-            for (q in 1..qCountInt) {
+            for (q in 1..qCount) {
                 val fmt = quiz.resolveQuestionFormat(q)
                 val keyAns = if (fmt.isTextAnswer) {
                     quiz.textAnswerKeys[q.toString()].orEmpty().ifBlank { "-" }
@@ -484,13 +563,14 @@ object WordDocxExporter {
         // A4 Page Setup (21.0 x 29.7 cm = 11906 x 16838 twips)
         sb.append(
             """<w:sectPr>""" +
+                (if (includeFooter) """<w:footerReference w:type="default" r:id="rIdFtr"/>""" else "") +
                 """<w:pgSz w:w="11906" w:h="16838"/>""" +
                 """<w:pgMar w:top="1020" w:right="1020" w:bottom="1020" w:left="1020" w:header="450" w:footer="450" w:gutter="0"/>""" +
                 (if (hasArabic) "<w:bidi/>" else "") +
                 """</w:sectPr>"""
         )
         sb.append("</w:body></w:document>")
-        return sb.toString()
+        return BuiltDocXml(xml = sb.toString(), alphaListNumIds = alphaListNumIds)
     }
 
     private fun paragraphXml(
@@ -502,7 +582,10 @@ object WordDocxExporter {
         align: String = "left",
         spaceBefore: Int = 0,
         spaceAfter: Int = 40,
-        indentDxa: Int = 0
+        indentDxa: Int = 0,
+        keepNext: Boolean = false,
+        keepLines: Boolean = false,
+        styleId: String? = null
     ): String {
         val sanitized = sanitizeXmlText(text)
         val bidiTag = if (hasArabic) "<w:bidi/>" else ""
@@ -511,6 +594,9 @@ object WordDocxExporter {
             "right" -> "right"
             else -> "left"
         }
+        val styleXml = if (styleId != null) """<w:pStyle w:val="$styleId"/>""" else ""
+        val keepNextXml = if (keepNext) "<w:keepNext/>" else ""
+        val keepLinesXml = if (keepLines) "<w:keepLines/>" else ""
         val indentXml = if (indentDxa > 0) {
             if (hasArabic) """<w:ind w:start="$indentDxa"/>""" else """<w:ind w:left="$indentDxa"/>"""
         } else ""
@@ -527,12 +613,38 @@ object WordDocxExporter {
             }
         }
         return """<w:p>""" +
-            """<w:pPr>$bidiTag<w:jc w:val="$jc"/><w:spacing w:before="$spaceBefore" w:after="$spaceAfter"/>$indentXml</w:pPr>""" +
+            """<w:pPr>$styleXml$bidiTag$keepNextXml$keepLinesXml<w:jc w:val="$jc"/><w:spacing w:before="$spaceBefore" w:after="$spaceAfter"/>$indentXml</w:pPr>""" +
             runsXml +
             """</w:p>"""
     }
 
-    private fun rtlOptionParagraphXml(optionCode: String, optionText: String): String {
+    private fun orderedAlphaOptionParagraphXml(
+        numId: Int,
+        optionText: String,
+        hasArabic: Boolean
+    ): String {
+        val sanitizedText = sanitizeXmlText(optionText)
+        val bidiTag = if (hasArabic) "<w:bidi/>" else ""
+        val align = if (hasArabic) "right" else "left"
+        val runsXml = buildString {
+            val segments = if (hasArabic) splitBidiRuns(sanitizedText) else listOf(sanitizedText to false)
+            for ((segText, segRtl) in segments) {
+                val cleanSeg = escapeXml(segText)
+                val rtlTag = if (segRtl) "<w:rtl/>" else ""
+                append(
+                    """<w:r><w:rPr>$rtlTag<w:color w:val="334155"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr>""" +
+                        """<w:t xml:space="preserve">$cleanSeg</w:t></w:r>"""
+                )
+            }
+        }
+        return """<w:p>""" +
+            """<w:pPr><w:pStyle w:val="OptionItem"/>$bidiTag<w:numPr><w:ilvl w:val="0"/><w:numId w:val="$numId"/></w:numPr>""" +
+            """<w:jc w:val="$align"/><w:spacing w:before="10" w:after="25"/></w:pPr>""" +
+            runsXml +
+            """</w:p>"""
+    }
+
+    private fun rtlCustomOptionParagraphXml(optionCode: String, optionText: String): String {
         val cleanCode = escapeXml(sanitizeXmlText(optionCode))
         val sanitizedText = sanitizeXmlText(optionText)
         val textRunsXml = buildString {
@@ -682,7 +794,11 @@ object WordDocxExporter {
             """</a:graphicData></a:graphic>""" +
             """</wp:inline></w:drawing></w:r></w:p>"""
 
-    private fun buildContentTypesXml(includePng: Boolean): String = buildString {
+    private fun buildContentTypesXml(
+        includePng: Boolean,
+        includeNumbering: Boolean,
+        includeFooter: Boolean
+    ): String = buildString {
         append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         append("""<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">""")
         append("""<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>""")
@@ -692,17 +808,85 @@ object WordDocxExporter {
         }
         append("""<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>""")
         append("""<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>""")
+        if (includeNumbering) {
+            append("""<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>""")
+        }
+        if (includeFooter) {
+            append("""<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>""")
+        }
         append("""</Types>""")
     }
 
-    private fun buildDocumentRelsXml(includeOmrImage: Boolean): String = buildString {
+    private fun buildDocumentRelsXml(
+        includeOmrImage: Boolean,
+        includeNumbering: Boolean,
+        includeFooter: Boolean
+    ): String = buildString {
         append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         append("""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">""")
         append("""<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>""")
+        if (includeNumbering) {
+            append("""<Relationship Id="rIdNum" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>""")
+        }
+        if (includeFooter) {
+            append("""<Relationship Id="rIdFtr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>""")
+        }
         if (includeOmrImage) {
             append("""<Relationship Id="rIdOmr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/omr_sheet.png"/>""")
         }
         append("""</Relationships>""")
+    }
+
+    private fun buildNumberingXml(numIds: List<Int>, hasArabic: Boolean): String = buildString {
+        val lvlJc = if (hasArabic) "right" else "left"
+        val indTag = if (hasArabic) """<w:ind w:start="720" w:hanging="360"/>""" else """<w:ind w:left="720" w:hanging="360"/>"""
+        append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        append("""<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">""")
+        append("""<w:abstractNum w:abstractNumId="1">""")
+        append("""<w:multiLevelType w:val="singleLevel"/>""")
+        append("""<w:lvl w:ilvl="0">""")
+        append("""<w:start w:val="1"/>""")
+        append("""<w:numFmt w:val="upperLetter"/>""")
+        append("""<w:suff w:val="space"/>""")
+        append("""<w:lvlText w:val="%1."/>""")
+        append("""<w:lvlJc w:val="$lvlJc"/>""")
+        append("""<w:pPr>$indTag</w:pPr>""")
+        append("""<w:rPr><w:b/><w:bCs/><w:color w:val="0F172A"/><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr>""")
+        append("""</w:lvl>""")
+        append("""</w:abstractNum>""")
+        numIds.forEach { id ->
+            append("""<w:num w:numId="$id">""")
+            append("""<w:abstractNumId w:val="1"/>""")
+            append("""<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>""")
+            append("""</w:num>""")
+        }
+        append("""</w:numbering>""")
+    }
+
+    private fun buildFooterXml(
+        quiz: QuizTemplate,
+        hasArabic: Boolean,
+        zone: ExamLabelZone
+    ): String {
+        val align = when (zone) {
+            ExamLabelZone.FOOTER_LEFT -> "left"
+            ExamLabelZone.FOOTER_CENTER -> "center"
+            else -> if (hasArabic) "left" else "right"
+        }
+        val bidiTag = if (hasArabic) "<w:bidi/>" else ""
+        val cleanCode = escapeXml(sanitizeXmlText(quiz.templateCode))
+        val pagePrefix = if (hasArabic) "صفحة " else "Page "
+        val ofWord = if (hasArabic) " من " else " / "
+        val rtlPrefix = if (hasArabic) "<w:rtl/>" else ""
+        return """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""" +
+            """<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">""" +
+            """<w:p><w:pPr>$bidiTag<w:jc w:val="$align"/><w:spacing w:before="40" w:after="0"/></w:pPr>""" +
+            """<w:r><w:rPr><w:color w:val="64748B"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr><w:t xml:space="preserve">$cleanCode  •  </w:t></w:r>""" +
+            """<w:r><w:rPr>$rtlPrefix<w:color w:val="64748B"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr><w:t xml:space="preserve">$pagePrefix</w:t></w:r>""" +
+            """<w:fldSimple w:instr=" PAGE "><w:r><w:rPr><w:color w:val="64748B"/><w:sz w:val="18"/></w:rPr><w:t>1</w:t></w:r></w:fldSimple>""" +
+            """<w:r><w:rPr>$rtlPrefix<w:color w:val="64748B"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr><w:t xml:space="preserve">$ofWord</w:t></w:r>""" +
+            """<w:fldSimple w:instr=" NUMPAGES "><w:r><w:rPr><w:color w:val="64748B"/><w:sz w:val="18"/></w:rPr><w:t>1</w:t></w:r></w:fldSimple>""" +
+            """</w:p></w:ftr>"""
     }
 
     private fun buildStylesXml(hasArabic: Boolean): String {
@@ -713,7 +897,10 @@ object WordDocxExporter {
             """<w:rFonts w:ascii="$defaultFont" w:hAnsi="$defaultFont" w:cs="$defaultFont"/>""" +
             """<w:sz w:val="22"/><w:szCs w:val="22"/>""" +
             """</w:rPr></w:rPrDefault></w:docDefaults>""" +
-            """<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>""" +
+            """<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:widowControl/></w:pPr></w:style>""" +
+            """<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="Heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:keepLines/><w:widowControl/></w:pPr></w:style>""" +
+            """<w:style w:type="paragraph" w:styleId="QuestionPrompt"><w:name w:val="Question Prompt"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:keepLines/><w:widowControl/></w:pPr></w:style>""" +
+            """<w:style w:type="paragraph" w:styleId="OptionItem"><w:name w:val="Option Item"/><w:basedOn w:val="Normal"/><w:pPr><w:widowControl/></w:pPr></w:style>""" +
             """</w:styles>"""
     }
 

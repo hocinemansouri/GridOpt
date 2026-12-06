@@ -5,6 +5,8 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.example.data.model.CustomQuestionType
+import com.example.data.model.ExamHistoryEntry
+import com.example.data.model.ExamHistoryEventType
 import com.example.data.model.ExamLabelId
 import com.example.data.model.ExamLabelZone
 import com.example.data.model.ExamQuestionContent
@@ -354,6 +356,64 @@ data class RosterStudentEntity(
                 notes = model.notes.trim().take(120),
                 createdAt = if (model.id.isBlank()) now else model.createdAtMillis,
                 updatedAt = now
+            )
+    }
+}
+
+@Entity(
+    tableName = "exam_history",
+    indices = [
+        Index(value = ["quizId"]),
+        Index(value = ["createdAt"])
+    ]
+)
+data class ExamHistoryEntity(
+    @PrimaryKey val id: String,
+    val quizId: String,
+    val quizTitle: String,
+    val templateCode: String,
+    val subject: String = "",
+    val schoolName: String = "",
+    val eventType: String,
+    val className: String = "",
+    val sheetsProcessed: Int = 0,
+    val meanPercentage: Double? = null,
+    val passRate: Double? = null,
+    val details: String = "",
+    val createdAt: Long
+) {
+    fun toDomain(): ExamHistoryEntry = ExamHistoryEntry(
+        id = id,
+        quizId = quizId,
+        quizTitle = quizTitle,
+        templateCode = templateCode,
+        subject = subject,
+        schoolName = schoolName,
+        eventType = ExamHistoryEventType.fromRaw(eventType),
+        className = className,
+        sheetsProcessed = sheetsProcessed,
+        meanPercentage = meanPercentage,
+        passRate = passRate,
+        details = details,
+        createdAtMillis = createdAt
+    )
+
+    companion object {
+        fun fromDomain(model: ExamHistoryEntry, resolvedId: String, now: Long): ExamHistoryEntity =
+            ExamHistoryEntity(
+                id = resolvedId,
+                quizId = model.quizId.trim(),
+                quizTitle = model.quizTitle.trim().take(100).ifBlank { "Untitled Exam" },
+                templateCode = model.templateCode.trim().take(24),
+                subject = model.subject.trim().take(60),
+                schoolName = model.schoolName.trim().take(80),
+                eventType = model.eventType.name,
+                className = model.className.trim().take(80),
+                sheetsProcessed = model.sheetsProcessed.coerceAtLeast(0),
+                meanPercentage = model.meanPercentage?.coerceIn(0.0, 100.0),
+                passRate = model.passRate?.coerceIn(0.0, 100.0),
+                details = model.details.trim().take(240),
+                createdAt = if (model.id.isBlank()) now else model.createdAtMillis
             )
     }
 }

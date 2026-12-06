@@ -28,7 +28,10 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DynamicFeed
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Photo
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -69,64 +72,99 @@ import kotlin.math.roundToInt
 @Composable
 fun ScanModeToggleBar(
     isBatchMode: Boolean,
+    isBatchPaused: Boolean = false,
     autoAssignRoster: Boolean,
     hasRoster: Boolean,
     queueCount: Int,
     onSetBatchMode: (Boolean) -> Unit,
+    onToggleBatchPaused: (Boolean) -> Unit = {},
     onToggleAutoAssignRoster: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val s = LocalAppStrings.current
-    Row(
+    Column(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        FilterChip(
-            selected = !isBatchMode,
-            onClick = { onSetBatchMode(false) },
-            leadingIcon = {
-                Icon(Icons.Rounded.Photo, contentDescription = null, modifier = Modifier.size(16.dp))
-            },
-            label = {
-                Text(s.singleReviewModeLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            },
-            modifier = Modifier
-                .weight(1f)
-                .testTag("single_mode_toggle_chip")
-        )
-
-        FilterChip(
-            selected = isBatchMode,
-            onClick = { onSetBatchMode(true) },
-            leadingIcon = {
-                Icon(Icons.Rounded.DynamicFeed, contentDescription = null, modifier = Modifier.size(16.dp))
-            },
-            label = {
-                val labelTxt = if (queueCount > 0) {
-                    "${s.batchModeLabel} (${s.localizedNumber(queueCount)})"
-                } else {
-                    s.batchModeLabel
-                }
-                Text(labelTxt, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            },
-            modifier = Modifier
-                .weight(1.25f)
-                .testTag("batch_mode_toggle_chip")
-        )
-
-        if (isBatchMode && hasRoster) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             FilterChip(
-                selected = autoAssignRoster,
-                onClick = { onToggleAutoAssignRoster(!autoAssignRoster) },
+                selected = !isBatchMode,
+                onClick = { onSetBatchMode(false) },
                 leadingIcon = {
-                    Icon(Icons.Rounded.Groups, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Photo, contentDescription = null, modifier = Modifier.size(16.dp))
                 },
                 label = {
-                    Text(s.autoAssignRosterLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(s.singleReviewModeLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
-                modifier = Modifier.testTag("batch_auto_roster_chip")
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("single_mode_toggle_chip")
             )
+
+            FilterChip(
+                selected = isBatchMode,
+                onClick = { onSetBatchMode(true) },
+                leadingIcon = {
+                    Icon(Icons.Rounded.DynamicFeed, contentDescription = null, modifier = Modifier.size(16.dp))
+                },
+                label = {
+                    val labelTxt = if (queueCount > 0) {
+                        "${s.batchModeLabel} (${s.localizedNumber(queueCount)})"
+                    } else {
+                        s.batchModeLabel
+                    }
+                    Text(labelTxt, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                },
+                modifier = Modifier
+                    .weight(1.25f)
+                    .testTag("batch_mode_toggle_chip")
+            )
+        }
+
+        if (isBatchMode) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = isBatchPaused,
+                    onClick = { onToggleBatchPaused(!isBatchPaused) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (isBatchPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = if (isBatchPaused) s.resumeBatchBtn else s.pauseBatchBtn,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    modifier = Modifier.testTag("batch_pause_toggle_chip")
+                )
+
+                if (hasRoster) {
+                    FilterChip(
+                        selected = autoAssignRoster,
+                        onClick = { onToggleAutoAssignRoster(!autoAssignRoster) },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Groups, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = {
+                            Text(s.autoAssignRosterLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        },
+                        modifier = Modifier.testTag("batch_auto_roster_chip")
+                    )
+                }
+            }
         }
     }
 }
@@ -136,7 +174,9 @@ fun BatchQueueTrayCard(
     queueItems: List<BatchScanQueueItem>,
     isBusy: Boolean,
     onInspectItem: (String) -> Unit,
+    onRetryItem: (String) -> Unit = {},
     onRemoveItem: (String) -> Unit,
+    onClearFailedItems: () -> Unit = {},
     onClearQueue: () -> Unit,
     onCommitBatchToAnalytics: () -> Unit,
     modifier: Modifier = Modifier
@@ -214,6 +254,14 @@ fun BatchQueueTrayCard(
                             text = "${s.localizedNumber(failedCount)} ${s.batchFailedStatus}",
                             color = RoseError
                         )
+                        TextButton(
+                            onClick = onClearFailedItems,
+                            enabled = !isBusy,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("clear_failed_batch_button")
+                        ) {
+                            Text(s.clearFailedBtn, style = MaterialTheme.typography.labelSmall, color = RoseError)
+                        }
                     }
                     if (queueItems.isNotEmpty()) {
                         TextButton(
@@ -245,6 +293,7 @@ fun BatchQueueTrayCard(
                         BatchQueueItemChip(
                             item = item,
                             onInspect = { onInspectItem(item.id) },
+                            onRetry = { onRetryItem(item.id) },
                             onRemove = { onRemoveItem(item.id) }
                         )
                     }
@@ -277,6 +326,7 @@ fun BatchQueueTrayCard(
 private fun BatchQueueItemChip(
     item: BatchScanQueueItem,
     onInspect: () -> Unit,
+    onRetry: () -> Unit,
     onRemove: () -> Unit
 ) {
     val s = LocalAppStrings.current
@@ -288,15 +338,18 @@ private fun BatchQueueItemChip(
     }
     val canInspect = item.scanOutput != null &&
         (item.status == BatchItemStatus.READY || item.status == BatchItemStatus.NEEDS_CHECK)
+    val canRetry = item.status == BatchItemStatus.FAILED && item.imagePath.isNotBlank()
 
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = accent.copy(alpha = 0.08f),
         border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
         modifier = Modifier
-            .width(196.dp)
+            .width(204.dp)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = canInspect, onClick = onInspect)
+            .clickable(enabled = canInspect || canRetry) {
+                if (canRetry) onRetry() else onInspect()
+            }
             .testTag("batch_queue_item_${item.sequenceNumber}")
     ) {
         Row(
@@ -311,7 +364,7 @@ private fun BatchQueueItemChip(
                     .background(Color(0xFF0F172A)),
                 contentAlignment = Alignment.Center
             ) {
-                val thumbBmp = item.annotatedBitmap ?: item.previewBitmap
+                val thumbBmp = item.thumbnail
                 if (item.status == BatchItemStatus.QUEUED || item.status == BatchItemStatus.PROCESSING) {
                     CircularProgressIndicator(
                         color = OpticalTeal,
@@ -385,6 +438,39 @@ private fun BatchQueueItemChip(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val isGraded = item.status == BatchItemStatus.READY || item.status == BatchItemStatus.NEEDS_CHECK
+                val studentFlag = when {
+                    !isGraded -> null
+                    item.duplicateStudent -> s.batchDuplicateWarning
+                    item.assignedByScanOrder -> s.batchScanOrderWarning
+                    else -> null
+                }
+                if (studentFlag != null) {
+                    Text(
+                        text = studentFlag,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AmberWarn,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("batch_item_student_flag_${item.sequenceNumber}")
+                    )
+                }
+            }
+
+            if (canRetry) {
+                IconButton(
+                    onClick = onRetry,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("retry_batch_item_${item.sequenceNumber}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = s.retrySheetBtn,
+                        tint = OpticalTeal,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
 
             IconButton(

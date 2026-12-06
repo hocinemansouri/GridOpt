@@ -69,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.i18n.LocalAppStrings
+import com.example.server.HostSecurity
 import com.example.server.HostServerState
 import com.example.ui.components.ErrorBanner
 import com.example.ui.config.UiConfig
@@ -389,6 +390,12 @@ fun HostScreen(
                                 if (filtered.isNotBlank()) onUpdatePin(pinEnabled, filtered)
                             },
                             label = { Text(s.browserPinLabel) },
+                            isError = pinCode.length < HostSecurity.MIN_PIN_LENGTH,
+                            supportingText = if (pinCode.length < HostSecurity.MIN_PIN_LENGTH) {
+                                { Text(s.pinTooShortHint) }
+                            } else {
+                                null
+                            },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier

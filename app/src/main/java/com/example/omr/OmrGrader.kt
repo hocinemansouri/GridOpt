@@ -66,12 +66,17 @@ object OmrGrader {
             if (fmt.isTextAnswer) {
                 val expectedRaw = quiz.textAnswerKeys[key].orEmpty().trim()
                 val studentRaw = textAnswers[q].orEmpty().trim()
+                // Only "|" separates accepted alternatives (as the editor and spreadsheet say).
+                // A comma belongs to the answer, e.g. the decimal "3,5".
                 val acceptedVariants = expectedRaw
-                    .split('|', ',')
+                    .split('|')
                     .map { normalizeText(it) }
                     .filter { it.isNotEmpty() }
                 val normalizedStudent = normalizeText(studentRaw)
 
+                // The teacher types the student's answer during review, so it must match an
+                // accepted answer exactly (after normalizing). No credit for partial overlap:
+                // with key "4", the answer "14" is wrong.
                 val (earned, status) = when {
                     normalizedStudent.isEmpty() -> {
                         blankCount++
@@ -80,12 +85,6 @@ object OmrGrader {
                     acceptedVariants.isNotEmpty() && normalizedStudent in acceptedVariants -> {
                         correctCount++
                         pts to QuestionGradeStatus.CORRECT
-                    }
-                    acceptedVariants.isNotEmpty() && acceptedVariants.any {
-                        normalizedStudent.contains(it) || (normalizedStudent.length >= 3 && it.contains(normalizedStudent))
-                    } -> {
-                        partialCount++
-                        round2(pts * 0.5) to QuestionGradeStatus.PARTIAL
                     }
                     else -> {
                         wrongCount++
@@ -258,12 +257,21 @@ object OmrGrader {
         input.trim()
             .lowercase()
             .replace(Regex("\\s+"), " ")
+            .map(::westernDigit)
+            .joinToString("")
             // Normalize Arabic alef/teh marbuta forms for resilient Arabic text grading
             .replace('أ', 'ا')
             .replace('إ', 'ا')
             .replace('آ', 'ا')
             .replace('ى', 'ي')
             .replace('ة', 'ه')
+
+    /** Maps Arabic-Indic (٠-٩) and Persian (۰-۹) digits to 0-9 so "١٢" matches "12". */
+    private fun westernDigit(c: Char): Char = when (c) {
+        in '٠'..'٩' -> '0' + (c - '٠')
+        in '۰'..'۹' -> '0' + (c - '۰')
+        else -> c
+    }
 
     private fun round2(value: Double): Double = (value * 100.0).roundToInt() / 100.0
 }

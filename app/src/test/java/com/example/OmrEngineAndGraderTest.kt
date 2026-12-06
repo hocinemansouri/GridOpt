@@ -1,15 +1,27 @@
 package com.example
 
 import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.analytics.AnalyticsCalculator
+import com.example.backup.GoogleDriveBackupClient
+import com.example.backup.OptiGradeBackupCodec
+import com.example.backup.OptiGradeBackupPreferencesSnapshot
+import com.example.backup.OptiGradeBackupSnapshot
 import com.example.data.local.JsonMapCodec
 import com.example.data.local.LocalOptiGradeRepository
+import com.example.data.local.OptiGradeDao
 import com.example.data.local.OptiGradeDatabase
+import com.example.data.local.QuizEntity
+import com.example.data.model.AppThemeMode
 import com.example.data.model.ArabicNumeralStyle
 import com.example.data.model.CUSTOM_QUESTION_TYPE_PREFIX
 import com.example.data.model.CustomQuestionType
+import com.example.data.model.ExamHistoryEntry
+import com.example.data.model.ExamHistoryEventType
 import com.example.data.model.ExamLabelId
 import com.example.data.model.ExamLabelZone
 import com.example.data.model.ExamLayoutTemplate
@@ -18,6 +30,9 @@ import com.example.data.model.OmrBoxPlacement
 import com.example.data.model.OmrFieldConfig
 import com.example.data.model.QuestionType
 import com.example.data.model.QuizTemplate
+import com.example.data.model.RosterStudent
+import com.example.data.model.ScanResult
+import com.example.data.model.SchoolClass
 import com.example.data.model.ScoringMode
 import com.example.data.model.defaultExamLabelPlacements
 import com.example.i18n.ArStrings
@@ -41,6 +56,9 @@ import com.example.omr.TemplateExporter
 import com.example.omr.WordDocxExporter
 import kotlin.random.Random
 import com.example.server.MobileHostServer
+import com.example.share.ExamImportChoice
+import com.example.share.ExamQrPayload
+import com.example.ui.BatchImageStore
 import com.example.ui.BatchItemStatus
 import com.example.ui.OptiGradeViewModel
 import com.example.ui.UiState
@@ -49,6 +67,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -58,7 +77,9 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -67,8 +88,11 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
+import java.net.ServerSocket
 import java.net.URL
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
 
 @RunWith(RobolectricTestRunner::class)
@@ -134,6 +158,37 @@ class OmrEngineAndGraderTest {
         assertEquals(1, eval.wrongCount)
         assertEquals(1, eval.blankCount)
         assertEquals(35.0, eval.score, 0.01)
+    }
+
+    @Test
+    fun `scanner reads an upside-down sheet with the same answers`() {
+        val quiz = QuizTemplate(
+            id = "quiz_upside_down",
+            title = "Orientation",
+            questionCount = 20L,
+            choicesPerQuestion = 4L,
+            columnsCount = 2L,
+            templateCode = "QG-7001",
+            answerKey = (1..20).associate { it.toString() to listOf("A") }
+        )
+        val letters = listOf("A", "B", "C", "D")
+        val studentMarks = (1..20).associateWith { q -> listOf(letters[(q * 7 + q / 3) % 4]) }
+
+        // A half turn plus a small tilt: the sheet lies upside down on the desk.
+        val rendered = TemplateExporter.renderSimulatedFilledSheetBitmap(
+            quiz = quiz,
+            studentAnswers = studentMarks,
+            tiltDegrees = 182.5f,
+            addLightingGradient = true
+        )
+        val scanOutput = OmrScannerEngine.scanBitmap(rendered, SheetSpec.fromQuiz(quiz))
+        assertEquals(ScanStatus.LOCKED_AND_GRADED, scanOutput.status)
+        for (q in 1..20) {
+            assertEquals("Question $q mismatch", studentMarks[q], scanOutput.detectedAnswers[q])
+        }
+        // The printed top-left marker is now at the bottom right of the photo.
+        val corners = scanOutput.corners!!
+        assertTrue(corners.topLeft.x > corners.bottomRight.x && corners.topLeft.y > corners.bottomRight.y)
     }
 
     @Test
@@ -1112,7 +1167,7 @@ class OmrEngineAndGraderTest {
     }
 
     @Test
-    fun arabicHourExamTimePresetsAndCleanPdfRendering() = runBlocking {
+    fun arabicHourExamTimePresetsAndCleanPdfRendering() = runWithMainDispatcher {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = context.getSharedPreferences("optigrade_prefs", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
@@ -1126,7 +1181,7 @@ class OmrEngineAndGraderTest {
             .build()
         val repo = LocalOptiGradeRepository(db.optiGradeDao())
         val server = MobileHostServer(repo, context)
-        val vm = com.example.ui.OptiGradeViewModel(context, repo, server)
+        val (vmStore, vm) = createTestViewModel(context, repo, server)
         try {
             vm.setLanguage(true)
             assertEquals("ساعة واحدة", vm.defaultExamTime.value)
@@ -1181,6 +1236,7 @@ class OmrEngineAndGraderTest {
             assertTrue(settingsJson.getJSONArray("examTimePresets").toString().contains("ساعتان وربع"))
             settingsConn.disconnect()
         } finally {
+            vmStore.clear()
             server.stop()
             db.close()
         }
@@ -1727,6 +1783,23 @@ class OmrEngineAndGraderTest {
         }
     }
 
+    private fun createTestViewModel(
+        context: Context,
+        repo: LocalOptiGradeRepository,
+        server: MobileHostServer
+    ): Pair<ViewModelStore, OptiGradeViewModel> {
+        val store = ViewModelStore()
+        val vm = ViewModelProvider(
+            store,
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    OptiGradeViewModel(context, repo, server) as T
+            }
+        )[OptiGradeViewModel::class.java]
+        return store to vm
+    }
+
     @Test
     fun `repository reactive flows and viewModel async review updates stay responsive`() = runWithMainDispatcher {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -1735,7 +1808,7 @@ class OmrEngineAndGraderTest {
             .build()
         val repo = LocalOptiGradeRepository(db.optiGradeDao())
         val server = MobileHostServer(repo, context)
-        val vm = OptiGradeViewModel(context, repo, server)
+        val (vmStore, vm) = createTestViewModel(context, repo, server)
 
         // Collect ViewModel flows so SharingStarted.WhileSubscribed stays active during test
         val collectors = listOf(
@@ -1806,6 +1879,7 @@ class OmrEngineAndGraderTest {
             assertNotNull(reannotated.annotatedBitmap)
         } finally {
             collectors.forEach { it.cancel() }
+            vmStore.clear()
             server.stop()
             db.close()
         }
@@ -2089,7 +2163,7 @@ class OmrEngineAndGraderTest {
             .build()
         val repo = LocalOptiGradeRepository(db.optiGradeDao())
         val server = MobileHostServer(repo, context)
-        val vm = OptiGradeViewModel(context, repo, server)
+        val (vmStore, vm) = createTestViewModel(context, repo, server)
         val collectors = listOf(launch(Dispatchers.Main) { vm.quizzesState.collect {} })
 
         try {
@@ -2132,6 +2206,7 @@ class OmrEngineAndGraderTest {
             }
         } finally {
             collectors.forEach { it.cancel() }
+            vmStore.clear()
             server.stop()
             db.close()
         }
@@ -2145,7 +2220,7 @@ class OmrEngineAndGraderTest {
             .build()
         val repo = LocalOptiGradeRepository(db.optiGradeDao())
         val server = MobileHostServer(repo, context)
-        val vm = OptiGradeViewModel(context, repo, server)
+        val (vmStore, vm) = createTestViewModel(context, repo, server)
 
         val collectors = listOf(
             launch(Dispatchers.Main) { vm.quizzesState.collect {} },
@@ -2249,9 +2324,486 @@ class OmrEngineAndGraderTest {
             assertTrue(analytics.highestPercentage >= 99.0)
         } finally {
             collectors.forEach { it.cancel() }
+            vmStore.clear()
             server.stop()
             db.close()
         }
+    }
+
+    @Test
+    fun `grading is blocked until every question has a correct answer`(): Unit = runWithMainDispatcher {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = LocalOptiGradeRepository(db.optiGradeDao())
+        val server = MobileHostServer(repo, context)
+        val (vmStore, vm) = createTestViewModel(context, repo, server)
+        try {
+            // Questions 2 and 4 have no answer set.
+            val quiz = QuizTemplate(
+                id = "quiz_unkeyed",
+                title = "Half Keyed",
+                questionCount = 4L,
+                choicesPerQuestion = 4L,
+                columnsCount = 1L,
+                answerKey = mapOf("1" to listOf("A"), "3" to listOf("C"))
+            )
+            val blocked = "Set the correct answer for question(s) 2, 4 before grading"
+            vm.setLanguage(false)
+            vm.setBatchMode(true)
+            vm.enqueueSampleScanInBatch(quiz)
+            assertTrue(vm.batchQueue.value.isEmpty())
+            assertEquals(blocked, vm.statusMessage.value)
+
+            // The single-sheet path is stopped the same way, before any scan starts.
+            vm.clearStatusMessage()
+            vm.runSampleScanSimulation(quiz)
+            assertEquals(blocked, vm.statusMessage.value)
+            assertFalse(vm.isBusy.value)
+        } finally {
+            vmStore.clear()
+            server.stop()
+            db.close()
+        }
+    }
+
+    // ---- Exam sharing: receiving a file or code ----
+
+    @Test
+    fun `opening an exam code asks before saving`(): Unit = runWithMainDispatcher {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = LocalOptiGradeRepository(db.optiGradeDao())
+        val server = MobileHostServer(repo, context)
+        val (vmStore, vm) = createTestViewModel(context, repo, server)
+        try {
+            val sample = SharedExamSamples.mixed
+            vm.setLanguage(false)
+            assertTrue(vm.openSharedExamCode(ExamQrPayload.encode(sample)!!))
+            val pending = withTimeout(5000L) { vm.pendingExamImport.first { it != null } }!!
+            assertTrue(pending.alreadyHere.isEmpty())
+            assertEquals(sample.id, pending.exams.single().id)
+            // Nothing is saved until the teacher confirms.
+            assertTrue(repo.getAllQuizzesOnce().isEmpty())
+
+            vm.confirmExamImport(ExamImportChoice.REPLACE)
+            withTimeout(5000L) { vm.statusMessage.first { it == "Imported 1 exam(s)" } }
+            assertNull(vm.pendingExamImport.value)
+            val saved = repo.getAllQuizzesOnce()
+            assertEquals(1, saved.size)
+            assertEquals(sample.id, saved.single().id)
+        } finally {
+            vmStore.clear()
+            server.stop()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `replacing an exam keeps its graded results`(): Unit = runWithMainDispatcher {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = LocalOptiGradeRepository(db.optiGradeDao())
+        val server = MobileHostServer(repo, context)
+        val (vmStore, vm) = createTestViewModel(context, repo, server)
+        try {
+            val sample = SharedExamSamples.mixed
+            vm.setLanguage(false)
+            repo.saveQuiz(sample).getOrThrow()
+            val resultId = repo.saveScanResult(
+                ScanResult(quizId = sample.id, quizTitle = sample.title, studentName = "Amina", score = 15.0)
+            ).getOrThrow()
+            assertEquals(1L, repo.getQuizById(sample.id)!!.studentCount)
+
+            // The colleague fixed the title and sent the same exam again.
+            val code = ExamQrPayload.encode(sample.copy(title = "Mixed exam (fixed)"))!!
+            assertTrue(vm.openSharedExamCode(code))
+            val pending = withTimeout(5000L) { vm.pendingExamImport.first { it != null } }!!
+            assertEquals(1, pending.alreadyHere.size)
+
+            vm.confirmExamImport(ExamImportChoice.REPLACE)
+            withTimeout(5000L) { vm.statusMessage.first { it == "Imported 1 exam(s)" } }
+            val replaced = repo.getQuizById(sample.id)!!
+            assertEquals("Mixed exam (fixed)", replaced.title)
+            assertEquals(1L, replaced.studentCount)
+            assertEquals(sample.id, repo.getResultById(resultId)!!.quizId)
+            assertEquals(1, repo.getAllQuizzesOnce().size)
+        } finally {
+            vmStore.clear()
+            server.stop()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `replacing from a code keeps the question texts already on the phone`(): Unit = runWithMainDispatcher {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = LocalOptiGradeRepository(db.optiGradeDao())
+        val server = MobileHostServer(repo, context)
+        val (vmStore, vm) = createTestViewModel(context, repo, server)
+        try {
+            val sample = SharedExamSamples.mixed
+            vm.setLanguage(false)
+            repo.saveQuiz(sample).getOrThrow()
+            val original = repo.getQuizById(sample.id)!!
+            assertTrue(original.questionContents.isNotEmpty())
+
+            // The colleague changed one answer. A code can't carry question texts or the page layout.
+            val code = ExamQrPayload.encode(sample.copy(answerKey = sample.answerKey + ("1" to listOf("B"))))!!
+            assertTrue(vm.openSharedExamCode(code))
+            val pending = withTimeout(5000L) { vm.pendingExamImport.first { it != null } }!!
+            assertTrue(pending.fromCode)
+            val received = pending.exams.single()
+            assertTrue(received.questionContents.isEmpty())
+
+            vm.confirmExamImport(ExamImportChoice.REPLACE)
+            withTimeout(5000L) { vm.statusMessage.first { it == "Imported 1 exam(s)" } }
+            val replaced = repo.getQuizById(sample.id)!!
+            assertEquals(original.questionContents, replaced.questionContents)
+            assertEquals(original.curriculum, replaced.curriculum)
+            assertEquals(original.labelPlacements, replaced.labelPlacements)
+            assertEquals(original.examPageCount, replaced.examPageCount)
+            assertEquals(original.examColumnCount, replaced.examColumnCount)
+            assertEquals(original.omrPlacement, replaced.omrPlacement)
+            assertEquals(received.answerKey, replaced.answerKey)
+            assertEquals(listOf("B"), replaced.answerKey["1"])
+        } finally {
+            vmStore.clear()
+            server.stop()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `a second code while one is waiting is ignored`(): Unit = runWithMainDispatcher {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = LocalOptiGradeRepository(db.optiGradeDao())
+        val server = MobileHostServer(repo, context)
+        val (vmStore, vm) = createTestViewModel(context, repo, server)
+        try {
+            val firstExam = SharedExamSamples.mixed
+            val secondCode = ExamQrPayload.encode(SharedExamSamples.noHeaders)!!
+            assertTrue(vm.openSharedExamCode(ExamQrPayload.encode(firstExam)!!))
+            // The camera reads again before the first code has finished opening...
+            assertTrue(vm.openSharedExamCode(secondCode))
+            withTimeout(5000L) { vm.pendingExamImport.first { it != null } }
+            // ...and again while the first exam waits for the teacher.
+            assertTrue(vm.openSharedExamCode(secondCode))
+            delay(500L)
+            assertEquals(firstExam.id, vm.pendingExamImport.value!!.exams.single().id)
+            assertTrue(repo.getAllQuizzesOnce().isEmpty())
+        } finally {
+            vmStore.clear()
+            server.stop()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `the already-here check works before the exam list loads`(): Unit = runWithMainDispatcher {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = LocalOptiGradeRepository(db.optiGradeDao())
+        val server = MobileHostServer(repo, context)
+        val (vmStore, vm) = createTestViewModel(context, repo, server)
+        try {
+            val sample = SharedExamSamples.arabic
+            repo.saveQuiz(sample).getOrThrow()
+            // Nothing collects quizzesState, as on a cold start through "Open with".
+            assertTrue(vm.quizzesState.value is UiState.Loading)
+            assertTrue(vm.openSharedExamCode(ExamQrPayload.encode(sample)!!))
+            val pending = withTimeout(5000L) { vm.pendingExamImport.first { it != null } }!!
+            assertEquals(1, pending.alreadyHere.size)
+            assertEquals(sample.id, pending.alreadyHere.single().id)
+        } finally {
+            vmStore.clear()
+            server.stop()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `a non-OptiGrade code is passed back to the scanner`(): Unit = runWithMainDispatcher {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = LocalOptiGradeRepository(db.optiGradeDao())
+        val server = MobileHostServer(repo, context)
+        val (vmStore, vm) = createTestViewModel(context, repo, server)
+        try {
+            assertFalse(vm.openSharedExamCode("https://example.com"))
+            assertNull(vm.pendingExamImport.value)
+        } finally {
+            vmStore.clear()
+            server.stop()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `a saved import hands its exams to onSaved just before its message`(): Unit = runWithMainDispatcher {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = LocalOptiGradeRepository(db.optiGradeDao())
+        val server = MobileHostServer(repo, context)
+        val (vmStore, vm) = createTestViewModel(context, repo, server)
+        try {
+            val sample = SharedExamSamples.mixed
+            vm.setLanguage(false)
+            assertTrue(vm.openSharedExamCode(ExamQrPayload.encode(sample)!!))
+            withTimeout(5000L) { vm.pendingExamImport.first { it != null } }
+
+            val calls = mutableListOf<List<QuizTemplate>>()
+            var messageAtCall: String? = null
+            vm.confirmExamImport(ExamImportChoice.REPLACE) { saved ->
+                calls += saved
+                messageAtCall = vm.statusMessage.value
+            }
+            withTimeout(5000L) { vm.statusMessage.first { it == "Imported 1 exam(s)" } }
+            assertEquals(1, calls.size)
+            assertEquals(listOf(sample.id), calls.single().map { it.id })
+            // Before the message, so the screen can attach "Scan the next version" to it.
+            assertFalse(messageAtCall == "Imported 1 exam(s)")
+        } finally {
+            vmStore.clear()
+            server.stop()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `a failed import save never calls onSaved`(): Unit = runWithMainDispatcher {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val realDao = db.optiGradeDao()
+        // Reads work; writing an exam fails, as on a full disk.
+        val failingDao = object : OptiGradeDao by realDao {
+            override suspend fun upsertQuiz(quiz: QuizEntity) {
+                throw IllegalStateException("disk full")
+            }
+        }
+        val repo = LocalOptiGradeRepository(failingDao)
+        val server = MobileHostServer(repo, context)
+        val (vmStore, vm) = createTestViewModel(context, repo, server)
+        try {
+            vm.setLanguage(false)
+            assertTrue(vm.openSharedExamCode(ExamQrPayload.encode(SharedExamSamples.mixed)!!))
+            withTimeout(5000L) { vm.pendingExamImport.first { it != null } }
+
+            var calls = 0
+            vm.confirmExamImport(ExamImportChoice.REPLACE) { calls++ }
+            withTimeout(5000L) { vm.statusMessage.first { it == "Couldn't save the received exam" } }
+            assertEquals(0, calls)
+            assertTrue(repo.getAllQuizzesOnce().isEmpty())
+        } finally {
+            vmStore.clear()
+            server.stop()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `batch queue keeps only thumbnails in memory and full sheet images on disk`(): Unit = runWithMainDispatcher {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = LocalOptiGradeRepository(db.optiGradeDao())
+        val server = MobileHostServer(repo, context)
+        val (vmStore, vm) = createTestViewModel(context, repo, server)
+        val collectors = listOf(
+            launch(Dispatchers.Main) { vm.quizzesState.collect {} },
+            launch(Dispatchers.Main) { vm.resultsState.collect {} }
+        )
+
+        try {
+            val quizId = repo.saveQuiz(
+                QuizTemplate(
+                    title = "Batch Memory Check",
+                    questionCount = 5L,
+                    choicesPerQuestion = 4L,
+                    columnsCount = 1L,
+                    answerKey = (1..5).associate { it.toString() to listOf("C") }
+                )
+            ).getOrThrow()
+            val quiz = repo.getQuizById(quizId)!!
+            vm.selectQuiz(quizId)
+            vm.setBatchMode(true)
+            vm.setBatchAutoAssignRoster(false)
+
+            vm.enqueueSampleScanInBatch(quiz)
+            vm.enqueueSampleScanInBatch(quiz)
+            val queue = withTimeout(15000L) {
+                vm.batchQueue.first { q ->
+                    q.size == 2 && q.all {
+                        it.status == BatchItemStatus.READY || it.status == BatchItemStatus.NEEDS_CHECK
+                    }
+                }
+            }
+
+            // Each queued sheet holds a small thumbnail; the full image lives in a file.
+            for (item in queue) {
+                val thumb = assertNotNullAndGet(item.thumbnail)
+                assertTrue(maxOf(thumb.width, thumb.height) <= BatchImageStore.THUMBNAIL_MAX_PX)
+                assertTrue(java.io.File(item.imagePath).isFile)
+            }
+
+            // Inspecting loads the full-size sheet back from disk for review.
+            val first = queue[0]
+            vm.inspectBatchItem(first.id)
+            val review = withTimeout(5000L) { vm.pendingReview.first { it != null } }!!
+            assertEquals(first.id, review.batchItemId)
+            val preview = assertNotNullAndGet(review.previewBitmap)
+            assertTrue(preview.width > BatchImageStore.THUMBNAIL_MAX_PX)
+            assertNotNull(review.annotatedBitmap)
+            vm.dismissPendingReview()
+
+            // Removing a sheet deletes its image file.
+            val second = queue[1]
+            vm.removeBatchItem(second.id)
+            assertTrue(vm.batchQueue.value.none { it.id == second.id })
+            // The file is deleted on a background thread.
+            withTimeout(5000L) {
+                while (java.io.File(second.imagePath).exists()) kotlinx.coroutines.delay(20)
+            }
+
+            // Syncing saves the sheet photo with the result and deletes the queue file.
+            val done = CompletableDeferred<Int>()
+            vm.commitBatchQueueToAnalytics(quizId) { done.complete(it) }
+            assertEquals(1, withTimeout(5000L) { done.await() })
+            val saved = repo.getResultsForQuizOnce(quizId).single()
+            assertTrue(java.io.File(saved.sheetImagePath).isFile)
+            assertFalse(java.io.File(first.imagePath).exists())
+        } finally {
+            collectors.forEach { it.cancel() }
+            vmStore.clear()
+            server.stop()
+            db.close()
+        }
+    }
+
+    /** Sends a raw HTTP request (so tests can forge Host/Origin headers) and returns the whole response. */
+    private fun rawHttp(port: Int, request: String): String =
+        java.net.Socket("127.0.0.1", port).use { socket ->
+            socket.soTimeout = 10_000
+            socket.getOutputStream().apply {
+                write(request.toByteArray(Charsets.UTF_8))
+                flush()
+            }
+            socket.getInputStream().readBytes().toString(Charsets.UTF_8)
+        }
+
+    @Test
+    fun `mobile host server is locked down by default and survives bad requests`(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = LocalOptiGradeRepository(db.optiGradeDao())
+        val server = MobileHostServer(repo, context)
+        try {
+            // PIN on by default, with a random 6-digit PIN instead of a fixed one.
+            val initial = server.state.value
+            assertTrue(initial.pinEnabled)
+            assertTrue(initial.pinCode.matches(Regex("\\d{6}")))
+            val pin = initial.pinCode
+
+            val port = server.start(port = 0).getOrThrow()
+            fun get(target: String, host: String = "127.0.0.1:$port") =
+                rawHttp(port, "GET $target HTTP/1.1\r\nHost: $host\r\n\r\n")
+
+            assertTrue(get("/api/quizzes").startsWith("HTTP/1.1 401"))
+
+            // The right PIN opens the portal and sets a cookie page scripts can't read.
+            val portal = get("/?pin=$pin")
+            assertTrue(portal.startsWith("HTTP/1.1 200"))
+            assertTrue(portal.contains("Set-Cookie: optigrade_pin=$pin; Path=/; HttpOnly; SameSite=Lax"))
+
+            // A DNS-rebinding host name is refused even with the right PIN.
+            assertTrue(get("/api/quizzes?pin=$pin", host = "rebind.attacker.example:$port").startsWith("HTTP/1.1 403"))
+
+            // A write sent from another website is refused even with the PIN cookie.
+            val crossSite = rawHttp(
+                port,
+                "POST /api/settings HTTP/1.1\r\nHost: 127.0.0.1:$port\r\n" +
+                    "Origin: http://attacker.example\r\nCookie: optigrade_pin=$pin\r\n" +
+                    "Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+            )
+            assertTrue(crossSite.startsWith("HTTP/1.1 403"))
+
+            // A malformed query string and an empty connection don't take the server down.
+            assertTrue(get("/api/health?x=%zz").startsWith("HTTP/1.1 200"))
+            java.net.Socket("127.0.0.1", port).close()
+
+            // Five distinct wrong PINs lock this device out, even for the right PIN.
+            repeat(4) { i -> assertTrue(get("/api/quizzes?pin=99999$i").startsWith("HTTP/1.1 401")) }
+            val locked = get("/api/quizzes?pin=999999")
+            assertTrue(locked.startsWith("HTTP/1.1 429"))
+            assertTrue(locked.contains("Retry-After: 30"))
+            assertTrue(get("/api/quizzes?pin=$pin").startsWith("HTTP/1.1 429"))
+            val lockedPage = get("/?pin=$pin")
+            assertTrue(lockedPage.startsWith("HTTP/1.1 429"))
+            assertTrue(lockedPage.contains("Too many wrong PINs"))
+
+            // PINs under 4 digits are ignored; 4-8 digits replace the PIN.
+            server.updatePinConfig(pinEnabled = true, pinCode = "12")
+            assertEquals(pin, server.state.value.pinCode)
+            server.updatePinConfig(pinEnabled = true, pinCode = "7531")
+            assertEquals("7531", server.state.value.pinCode)
+
+            assertTrue(get("/api/health").startsWith("HTTP/1.1 200"))
+        } finally {
+            server.stop()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `host pin survives an app restart`(): Unit = runWithMainDispatcher {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = LocalOptiGradeRepository(db.optiGradeDao())
+        try {
+            val firstServer = MobileHostServer(repo, context)
+            val (firstStore, firstVm) = createTestViewModel(context, repo, firstServer)
+            firstVm.updateHostPin(pinEnabled = true, pinCode = "8642")
+            firstStore.clear()
+
+            // A new process starts with a fresh random PIN until the saved one is restored.
+            val secondServer = MobileHostServer(repo, context)
+            assertTrue(secondServer.state.value.pinCode != "8642")
+            val (secondStore, _) = createTestViewModel(context, repo, secondServer)
+            assertEquals("8642", secondServer.state.value.pinCode)
+            assertTrue(secondServer.state.value.pinEnabled)
+            secondStore.clear()
+        } finally {
+            db.close()
+        }
+    }
+
+    private fun <T : Any> assertNotNullAndGet(value: T?): T {
+        assertNotNull(value)
+        return value!!
     }
 
     @Test
@@ -2376,17 +2928,21 @@ class OmrEngineAndGraderTest {
             includeAnswerKeyPage = false
         )
         var docXml = ""
+        var numberingXml = ""
         ZipInputStream(ByteArrayInputStream(arDocxBytes)).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
-                if (entry.name == "word/document.xml") {
-                    docXml = zis.readBytes().toString(Charsets.UTF_8)
+                when (entry.name) {
+                    "word/document.xml" -> docXml = zis.readBytes().toString(Charsets.UTF_8)
+                    "word/numbering.xml" -> numberingXml = zis.readBytes().toString(Charsets.UTF_8)
                 }
                 entry = zis.nextEntry
             }
         }
-        assertTrue(docXml.contains("&#x200E;(A)&#x200E;&#x200F;"))
-        assertTrue(docXml.contains("&#x200E;(B)&#x200E;&#x200F;"))
+        assertTrue("Expected ordered alphabetical list numbering.xml in DOCX", numberingXml.contains("""w:val="upperLetter""""))
+        assertTrue("Expected alphabetical prefix format '%1.' in numbering.xml", numberingXml.contains("""w:val="%1.""""))
+        assertTrue("Expected OptionItem ordered list paragraphs in document.xml", docXml.contains("""<w:pStyle w:val="OptionItem"/>"""))
+        assertTrue("Expected <w:numPr> ordered list binding in document.xml", docXml.contains("<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>"))
         assertTrue(docXml.contains("&#x200E;(Y)&#x200E;&#x200F;"))
         assertTrue(docXml.contains("Windows 11"))
         val rtlRunRegex = Regex("""<w:r><w:rPr><w:rtl/>.*?</w:rPr><w:t[^>]*>(.*?)</w:t></w:r>""")
@@ -2700,7 +3256,7 @@ class OmrEngineAndGraderTest {
             .build()
         val repo = LocalOptiGradeRepository(db.optiGradeDao())
         val server = MobileHostServer(repo, context)
-        val vm = OptiGradeViewModel(context, repo, server)
+        val (vmStore, vm) = createTestViewModel(context, repo, server)
         val collectors = listOf(launch(Dispatchers.Main) { vm.quizzesState.collect {} })
 
         try {
@@ -2794,8 +3350,631 @@ class OmrEngineAndGraderTest {
             assertEquals(1, settingsJson.getJSONArray("savedLayoutTemplates").length())
         } finally {
             collectors.forEach { it.cancel() }
+            vmStore.clear()
             server.stop()
             db.close()
+        }
+    }
+
+    @Test
+    fun `word docx renders header placeholders when blank, ordered alphabetical lists per question, and footer`() {
+        val quiz = QuizTemplate(
+            id = "docx_ordered_hdr_1",
+            title = "Midterm Evaluation",
+            schoolName = "",
+            subject = "",
+            examTime = "",
+            questionCount = 2L,
+            choicesPerQuestion = 3L,
+            templateCode = "MTH-202",
+            omrFieldConfig = OmrFieldConfig(
+                showSchoolName = true,
+                showSubject = true,
+                showExamTime = true,
+                showTitle = true,
+                showStudentName = true,
+                showScoreBox = true
+            ),
+            questionContents = mapOf(
+                "1" to ExamQuestionContent(
+                    prompt = "What is 2 + 2?",
+                    optionTexts = mapOf("A" to "3", "B" to "4", "C" to "5")
+                ),
+                "2" to ExamQuestionContent(
+                    prompt = "What is 3 x 3?",
+                    optionTexts = mapOf("A" to "6", "B" to "9", "C" to "12")
+                )
+            ),
+            answerKey = mapOf("1" to listOf("B"), "2" to listOf("B"))
+        )
+
+        val bytes = WordDocxExporter.renderExamDocxBytes(
+            quiz = quiz,
+            includeOmrSheetImage = false,
+            includeAnswerKeyPage = false
+        )
+        val entries = linkedMapOf<String, String>()
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (!entry.name.endsWith(".png")) {
+                    entries[entry.name] = zis.readBytes().toString(Charsets.UTF_8)
+                }
+                entry = zis.nextEntry
+            }
+        }
+
+        val docXml = entries["word/document.xml"].orEmpty()
+        val numberingXml = entries["word/numbering.xml"].orEmpty()
+        val footerXml = entries["word/footer1.xml"].orEmpty()
+        val contentTypes = entries["[Content_Types].xml"].orEmpty()
+
+        // Blank school/subject/examTime render clean underline header placeholders when enabled
+        assertTrue("Header should include School placeholder", docXml.contains("School: ______________________"))
+        assertTrue("Header should include Subject placeholder", docXml.contains("Subject: ________________"))
+        assertTrue("Header should include Time placeholder", docXml.contains("Time: ____________"))
+        assertTrue("Header should include fixed table layout", docXml.contains("""<w:tblLayout w:type="fixed"/>"""))
+
+        // Ordered alphabetical lists restart per question (numId=1 and numId=2)
+        assertTrue(numberingXml.contains("""w:val="upperLetter""""))
+        assertTrue(numberingXml.contains("""<w:num w:numId="1">"""))
+        assertTrue(numberingXml.contains("""<w:num w:numId="2">"""))
+        assertTrue(numberingXml.contains("""<w:startOverride w:val="1"/>"""))
+        assertTrue(docXml.contains("""<w:numId w:val="1"/>"""))
+        assertTrue(docXml.contains("""<w:numId w:val="2"/>"""))
+
+        // Footer and content types include page numbers
+        assertTrue(footerXml.contains("MTH-202"))
+        assertTrue(footerXml.contains("""w:instr=" PAGE """))
+        assertTrue(footerXml.contains("""w:instr=" NUMPAGES """))
+        assertTrue(contentTypes.contains("/word/numbering.xml"))
+        assertTrue(contentTypes.contains("/word/footer1.xml"))
+
+        // When header fields are disabled, placeholders are omitted
+        val hiddenQuiz = quiz.copy(
+            omrFieldConfig = OmrFieldConfig(
+                showSchoolName = false,
+                showSubject = false,
+                showExamTime = false
+            )
+        )
+        val hiddenBytes = WordDocxExporter.renderExamDocxBytes(
+            quiz = hiddenQuiz,
+            includeOmrSheetImage = false,
+            includeAnswerKeyPage = false
+        )
+        var hiddenDocXml = ""
+        ZipInputStream(ByteArrayInputStream(hiddenBytes)).use { zis ->
+            var e = zis.nextEntry
+            while (e != null) {
+                if (e.name == "word/document.xml") {
+                    hiddenDocXml = zis.readBytes().toString(Charsets.UTF_8)
+                }
+                e = zis.nextEntry
+            }
+        }
+        assertTrue(!hiddenDocXml.contains("School: ______________________"))
+        assertTrue(!hiddenDocXml.contains("Subject: ________________"))
+        assertTrue(!hiddenDocXml.contains("Time: ____________"))
+    }
+
+    @Test
+    fun `exam history records lifecycle events and enhanced batch controls work end to end`() = runWithMainDispatcher {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("optigrade_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+
+        val db = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repo = LocalOptiGradeRepository(db.optiGradeDao())
+        val server = MobileHostServer(repo, context)
+        val (vmStore, vm) = createTestViewModel(context, repo, server)
+        val collectors = listOf(
+            launch(Dispatchers.Main) { vm.quizzesState.collect {} },
+            launch(Dispatchers.Main) { vm.resultsState.collect {} },
+            launch(Dispatchers.Main) { vm.examHistoryState.collect {} }
+        )
+
+        val badPhoto = java.io.File(context.cacheDir, "batch_bad_sheet_test.png")
+        try {
+            // 1. Create exam -> CREATED history logged
+            val baseQuiz = QuizTemplate(
+                title = "History Physics Exam",
+                schoolName = "Science Academy",
+                subject = "Physics",
+                questionCount = 4L,
+                choicesPerQuestion = 4L,
+                templateCode = "HIST-101",
+                answerKey = (1..4).associate { it.toString() to listOf("A") }
+            )
+            val savedDeferred = CompletableDeferred<QuizTemplate>()
+            vm.saveOrUpdateQuiz(baseQuiz) { savedDeferred.complete(it) }
+            val savedQuiz = withTimeout(5000L) { savedDeferred.await() }
+
+            val afterCreate = withTimeout(5000L) {
+                vm.examHistoryState.first {
+                    it is UiState.Success && it.data.any { e -> e.eventType == ExamHistoryEventType.CREATED }
+                }
+            } as UiState.Success
+            assertEquals("HIST-101", afterCreate.data.first { it.eventType == ExamHistoryEventType.CREATED }.templateCode)
+
+            // 2. Update exam -> UPDATED history logged
+            val updatedDeferred = CompletableDeferred<QuizTemplate>()
+            vm.saveOrUpdateQuiz(savedQuiz.copy(title = "History Physics Exam v2")) { updatedDeferred.complete(it) }
+            val updatedQuiz = withTimeout(5000L) { updatedDeferred.await() }
+            withTimeout(5000L) {
+                vm.examHistoryState.first {
+                    it is UiState.Success && it.data.any { e -> e.eventType == ExamHistoryEventType.UPDATED }
+                }
+            }
+
+            // 3. Single scan & commit -> SINGLE_SCAN history logged
+            val sheetBmp = TemplateExporter.renderSimulatedFilledSheetBitmap(
+                quiz = updatedQuiz,
+                studentAnswers = (1..4).associateWith { listOf("A") },
+                tiltDegrees = 0f,
+                addLightingGradient = false
+            )
+            vm.processBitmapForGrading(sheetBmp, updatedQuiz)
+            withTimeout(5000L) { vm.pendingReview.first { it != null } }
+            vm.updatePendingStudentInfo("Nadia Benali", "NB-01")
+            vm.commitPendingScanResult()
+            withTimeout(5000L) {
+                vm.examHistoryState.first {
+                    it is UiState.Success && it.data.any { e -> e.eventType == ExamHistoryEventType.SINGLE_SCAN }
+                }
+            }
+
+            // 4. Launch batch scan, test pause/resume, failed item clear, and batch commit analytics -> BATCH_SCAN history logged
+            vm.launchBatchScanForQuiz(updatedQuiz.id)
+            assertTrue(vm.isBatchMode.value)
+            assertTrue(!vm.isBatchPaused.value)
+            vm.setBatchPaused(true)
+            assertTrue(vm.isBatchPaused.value)
+            vm.setBatchPaused(false)
+            assertTrue(!vm.isBatchPaused.value)
+
+            // Enqueue one blank/unreadable photo URI to verify FAILED + retry + removeFailedBatchItems
+            val blankBmp = Bitmap.createBitmap(400, 500, Bitmap.Config.ARGB_8888)
+            blankBmp.eraseColor(Color.WHITE)
+            java.io.FileOutputStream(badPhoto).use { blankBmp.compress(Bitmap.CompressFormat.PNG, 90, it) }
+            blankBmp.recycle()
+
+            vm.enqueuePhotoUrisForBatch(context, listOf(android.net.Uri.fromFile(badPhoto)), updatedQuiz)
+            val withFailed = withTimeout(10000L) {
+                vm.batchQueue.first { q -> q.any { it.status == BatchItemStatus.FAILED } }
+            }
+            val failedItem = withFailed.first { it.status == BatchItemStatus.FAILED }
+            assertTrue(java.io.File(failedItem.imagePath).isFile)
+            assertNotNull(failedItem.thumbnail)
+            vm.retryFailedBatchItem(failedItem.id)
+            withTimeout(10000L) {
+                vm.batchQueue.first { q -> q.any { it.id == failedItem.id && it.status == BatchItemStatus.FAILED } }
+            }
+            vm.removeFailedBatchItems()
+            assertTrue(vm.batchQueue.value.none { it.status == BatchItemStatus.FAILED })
+
+            // Enqueue 2 valid simulated sheets and commit batch
+            vm.enqueueSampleScanInBatch(updatedQuiz)
+            vm.enqueueSampleScanInBatch(updatedQuiz)
+            withTimeout(15000L) {
+                vm.batchQueue.first { q ->
+                    q.size == 2 && q.all { it.status == BatchItemStatus.READY || it.status == BatchItemStatus.NEEDS_CHECK }
+                }
+            }
+            val batchCommitDeferred = CompletableDeferred<Int>()
+            vm.commitBatchQueueToAnalytics(updatedQuiz.id) { batchCommitDeferred.complete(it) }
+            val committed = withTimeout(5000L) { batchCommitDeferred.await() }
+            assertEquals(2, committed)
+
+            val withBatchHistory = withTimeout(5000L) {
+                vm.examHistoryState.first {
+                    it is UiState.Success && it.data.any { e -> e.eventType == ExamHistoryEventType.BATCH_SCAN }
+                }
+            } as UiState.Success
+            val batchEntry = withBatchHistory.data.first { it.eventType == ExamHistoryEventType.BATCH_SCAN }
+            assertEquals(2, batchEntry.sheetsProcessed)
+            assertNotNull(batchEntry.meanPercentage)
+            assertNotNull(batchEntry.passRate)
+
+            // 5. Delete one entry and clear history
+            vm.deleteExamHistoryEntry(batchEntry.id)
+            withTimeout(5000L) {
+                vm.examHistoryState.first {
+                    it is UiState.Success && it.data.none { e -> e.id == batchEntry.id }
+                }
+            }
+            vm.clearExamHistory()
+            val clearedState = withTimeout(5000L) {
+                vm.examHistoryState.first { it is UiState.Success && it.data.isEmpty() }
+            } as UiState.Success
+            assertTrue(clearedState.data.isEmpty())
+        } finally {
+            badPhoto.delete()
+            collectors.forEach { it.cancel() }
+            vmStore.clear()
+            server.stop()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `backup codec roundtrips full optigrade snapshot and rejects malformed or oversized payloads`() {
+        val customType = CustomQuestionType(
+            id = "ct_backup_1",
+            name = "Multi (5)",
+            optionLabels = listOf("A", "B", "C", "D", "E"),
+            allowMultiple = true
+        )
+        val cls = SchoolClass(
+            id = "cls_backup_1",
+            name = "2nd Year CS",
+            subject = "Algorithms",
+            academicYear = "2026",
+            studentCount = 1L
+        )
+        val student = RosterStudent(
+            id = "stu_backup_1",
+            classId = cls.id,
+            className = cls.name,
+            fullName = "Amina Mansouri",
+            studentCode = "2026-42",
+            notes = "Group B"
+        )
+        val orphanStudent = RosterStudent(
+            id = "stu_orphan",
+            classId = "nonexistent_class",
+            className = "Ghost",
+            fullName = "Orphan"
+        )
+        val quiz = QuizTemplate(
+            id = "quiz_backup_1",
+            title = "Data Structures Midterm",
+            subject = "CS-204",
+            schoolName = "Al-Noor Institute",
+            curriculum = "University CS",
+            examTime = "90 min",
+            questionCount = 2L,
+            choicesPerQuestion = 4L,
+            columnsCount = 1L,
+            scoringMode = ScoringMode.PARTIAL_CREDIT.name,
+            pointsPerQuestion = 2.0,
+            templateCode = "QG-8181",
+            questionTypes = mapOf("1" to QuestionType.SINGLE_CHOICE.name, "2" to CUSTOM_QUESTION_TYPE_PREFIX + customType.id),
+            answerKey = mapOf("1" to listOf("B"), "2" to listOf("A", "E")),
+            questionContents = mapOf(
+                "1" to ExamQuestionContent(
+                    prompt = "Time complexity of binary search?",
+                    optionTexts = mapOf("A" to "O(n)", "B" to "O(log n)", "C" to "O(n^2)", "D" to "O(1)")
+                )
+            ),
+            examPageCount = 2,
+            examColumnCount = 1,
+            omrPlacement = OmrBoxPlacement.TOP_RIGHT.name,
+            omrWidthCm = 8.5f,
+            omrFieldConfig = OmrFieldConfig(showSchoolName = true, showCurriculum = true)
+        )
+        val result = OmrGrader.toScanResult(
+            quiz = quiz,
+            studentName = student.fullName,
+            studentCode = student.studentCode,
+            answers = mapOf(1 to listOf("B"), 2 to listOf("A", "E")),
+            confidence = 0.94,
+            classId = cls.id,
+            className = cls.name,
+            studentId = student.id,
+            existingId = "res_backup_1"
+        )
+        val orphanResult = OmrGrader.toScanResult(
+            quiz = quiz.copy(id = "nonexistent_quiz"),
+            studentName = "Orphan",
+            studentCode = "999",
+            answers = emptyMap(),
+            confidence = 0.5,
+            existingId = "res_orphan"
+        )
+        val history = ExamHistoryEntry(
+            id = "hist_backup_1",
+            quizId = quiz.id,
+            quizTitle = quiz.title,
+            templateCode = quiz.templateCode,
+            subject = quiz.subject,
+            schoolName = quiz.schoolName,
+            eventType = ExamHistoryEventType.BATCH_SCAN,
+            className = cls.name,
+            sheetsProcessed = 1,
+            meanPercentage = 100.0,
+            passRate = 100.0,
+            details = "Batch synced"
+        )
+        val prefsSnapshot = OptiGradeBackupPreferencesSnapshot(
+            isArabic = true,
+            arabicNumeralStyle = ArabicNumeralStyle.EASTERN.name,
+            themeMode = AppThemeMode.DARK.name,
+            defaultScoringMode = ScoringMode.ALL_OR_NOTHING.name,
+            defaultPointsPerQuestion = 1.5,
+            defaultSchoolName = "Al-Noor Institute",
+            defaultSubject = "Algorithms",
+            defaultCurriculum = "Algerian",
+            defaultExamTime = "2 hours",
+            examTimePresets = listOf("1 hour", "2 hours"),
+            defaultExamLayout = ExamLayoutTemplate(name = "Default", examPageCount = 2, examColumnCount = 2),
+            savedLayoutTemplates = listOf(ExamLayoutTemplate(id = "tpl_1", name = "2-Col RTL"))
+        )
+
+        val snapshot = OptiGradeBackupSnapshot(
+            customTypes = listOf(customType),
+            quizzes = listOf(quiz),
+            schoolClasses = listOf(cls),
+            rosterStudents = listOf(student, orphanStudent),
+            scanResults = listOf(result, orphanResult),
+            examHistory = listOf(history),
+            preferences = prefsSnapshot
+        )
+
+        val encoded = OptiGradeBackupCodec.encodeSnapshot(snapshot)
+        val decoded = OptiGradeBackupCodec.decodeSnapshot(encoded).getOrThrow()
+
+        assertEquals(1, decoded.customTypes.size)
+        assertEquals(customType.name, decoded.customTypes.first().name)
+        assertEquals(1, decoded.schoolClasses.size)
+        assertEquals(1, decoded.rosterStudents.size)
+        assertEquals(student.fullName, decoded.rosterStudents.first().fullName)
+        assertEquals(1, decoded.quizzes.size)
+        assertEquals(quiz.questionContents["1"]?.prompt, decoded.quizzes.first().questionContents["1"]?.prompt)
+        assertEquals(1, decoded.scanResults.size)
+        assertEquals(result.score, decoded.scanResults.first().score, 0.001)
+        assertEquals(1, decoded.examHistory.size)
+        assertEquals(ExamHistoryEventType.BATCH_SCAN, decoded.examHistory.first().eventType)
+        assertEquals(true, decoded.preferences?.isArabic)
+        assertEquals(ArabicNumeralStyle.EASTERN.name, decoded.preferences?.arabicNumeralStyle)
+        assertEquals(AppThemeMode.DARK.name, decoded.preferences?.themeMode)
+        assertEquals("Al-Noor Institute", decoded.preferences?.defaultSchoolName)
+        assertEquals(1, decoded.preferences?.savedLayoutTemplates?.size)
+
+        // Malformed / invalid backups must fail gracefully
+        assertTrue(OptiGradeBackupCodec.decodeSnapshot("{not-valid").isFailure)
+        assertTrue(OptiGradeBackupCodec.decodeSnapshot("""{"app":"OtherApp","schemaVersion":1}""").isFailure)
+        assertTrue(OptiGradeBackupCodec.decodeSnapshot("""{"app":"OptiGrade","schemaVersion":99}""").isFailure)
+        assertTrue(OptiGradeBackupCodec.decodeSnapshot("x".repeat(OptiGradeBackupCodec.MAX_BACKUP_BYTES + 1)).isFailure)
+    }
+
+    @Test
+    fun `local room repository atomically restores backup snapshot and refreshes student counts`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbSource = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val dbTarget = Room.inMemoryDatabaseBuilder(context, OptiGradeDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val repoSource = LocalOptiGradeRepository(dbSource.optiGradeDao())
+        val repoTarget = LocalOptiGradeRepository(dbTarget.optiGradeDao())
+
+        try {
+            val ctId = repoSource.saveCustomQuestionType(
+                CustomQuestionType(name = "Custom-5", optionLabels = listOf("A", "B", "C", "D", "E"))
+            ).getOrThrow()
+            val clsId = repoSource.saveClass(SchoolClass(name = "Grade 11-B", subject = "Physics")).getOrThrow()
+            repoSource.saveStudent(
+                RosterStudent(classId = clsId, fullName = "Youssef Ali", studentCode = "S101")
+            ).getOrThrow()
+            repoSource.saveStudent(
+                RosterStudent(classId = clsId, fullName = "Salma Karim", studentCode = "S102")
+            ).getOrThrow()
+
+            val quizId = repoSource.saveQuiz(
+                QuizTemplate(
+                    title = "Mechanics Exam",
+                    subject = "PHY-11",
+                    questionCount = 2L,
+                    choicesPerQuestion = 4L,
+                    columnsCount = 1L,
+                    scoringMode = ScoringMode.ALL_OR_NOTHING.name,
+                    pointsPerQuestion = 5.0,
+                    templateCode = "QG-7733",
+                    answerKey = mapOf("1" to listOf("A"), "2" to listOf("C"))
+                )
+            ).getOrThrow()
+            val savedQuiz = repoSource.getQuizById(quizId)!!
+
+            repoSource.saveScanResult(
+                OmrGrader.toScanResult(
+                    quiz = savedQuiz,
+                    studentName = "Youssef Ali",
+                    studentCode = "S101",
+                    answers = mapOf(1 to listOf("A"), 2 to listOf("C")),
+                    confidence = 0.97,
+                    classId = clsId,
+                    className = "Grade 11-B"
+                )
+            ).getOrThrow()
+            repoSource.saveScanResult(
+                OmrGrader.toScanResult(
+                    quiz = savedQuiz,
+                    studentName = "Salma Karim",
+                    studentCode = "S102",
+                    answers = mapOf(1 to listOf("B"), 2 to listOf("C")),
+                    confidence = 0.92,
+                    classId = clsId,
+                    className = "Grade 11-B"
+                )
+            ).getOrThrow()
+            repoSource.recordExamHistory(
+                ExamHistoryEntry(
+                    quizId = quizId,
+                    quizTitle = savedQuiz.title,
+                    templateCode = savedQuiz.templateCode,
+                    eventType = ExamHistoryEventType.BATCH_SCAN,
+                    sheetsProcessed = 2,
+                    meanPercentage = 75.0,
+                    passRate = 100.0
+                )
+            ).getOrThrow()
+
+            val exported = repoSource.exportDatabaseBackupSnapshot()
+            val json = OptiGradeBackupCodec.encodeSnapshot(exported)
+            val decoded = OptiGradeBackupCodec.decodeSnapshot(json).getOrThrow()
+
+            val counts = repoTarget.restoreBackupSnapshot(decoded).getOrThrow()
+            assertEquals(1, counts.customTypesCount)
+            assertEquals(1, counts.classesCount)
+            assertEquals(2, counts.studentsCount)
+            assertEquals(1, counts.quizzesCount)
+            assertEquals(2, counts.resultsCount)
+            assertEquals(1, counts.historyCount)
+
+            assertEquals(ctId, repoTarget.getAllCustomQuestionTypesOnce().first().id)
+            assertEquals(2L, repoTarget.getAllClassesOnce().first().studentCount)
+            assertEquals(2L, repoTarget.getQuizById(quizId)!!.studentCount)
+            assertEquals(2, repoTarget.getResultsForQuizOnce(quizId).size)
+            assertEquals(1, repoTarget.getAllExamHistoryOnce().size)
+        } finally {
+            dbSource.close()
+            dbTarget.close()
+        }
+    }
+
+    @Test
+    fun `google drive backup client handles userinfo lookup search create patch and download over http`() = runBlocking {
+        var storedFileContent: String? = null
+        var lastUploadMethod: String? = null
+        var sawBearerToken = false
+
+        val serverSocket = ServerSocket(0)
+        val baseUrl = "http://127.0.0.1:${serverSocket.localPort}"
+        val running = AtomicBoolean(true)
+
+        val serverThread = Thread {
+            while (running.get()) {
+                val sock = runCatching { serverSocket.accept() }.getOrNull() ?: break
+                runCatching {
+                    sock.use { client ->
+                        val input = client.getInputStream()
+                        val headerBuf = StringBuilder()
+                        var contentLength = 0
+                        while (true) {
+                            val line = buildString {
+                                while (true) {
+                                    val b = input.read()
+                                    if (b == -1 || b == '\n'.code) break
+                                    if (b != '\r'.code) append(b.toChar())
+                                }
+                            }
+                            if (line.isEmpty()) break
+                            headerBuf.appendLine(line)
+                            if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                                contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                            }
+                        }
+                        val headerText = headerBuf.toString()
+                        val requestLine = headerText.lineSequence().firstOrNull().orEmpty()
+                        val parts = requestLine.split(" ")
+                        val method = parts.getOrNull(0).orEmpty()
+                        val path = parts.getOrNull(1).orEmpty()
+                        if (headerText.contains("Authorization: Bearer test-token-123", ignoreCase = true)) {
+                            sawBearerToken = true
+                        }
+                        val bodyBytes = if (contentLength > 0) {
+                            val buf = ByteArray(contentLength)
+                            var read = 0
+                            while (read < contentLength) {
+                                val r = input.read(buf, read, contentLength - read)
+                                if (r <= 0) break
+                                read += r
+                            }
+                            buf
+                        } else {
+                            ByteArray(0)
+                        }
+                        val bodyStr = String(bodyBytes, StandardCharsets.UTF_8)
+
+                        val (status, respContentType, respBody) = when {
+                            method == "GET" && path.startsWith("/userinfo") -> {
+                                Triple("200 OK", "application/json", """{"email":"teacher@school.edu"}""")
+                            }
+                            method == "GET" && path.startsWith("/drive/v3/files?") -> {
+                                val filesJson = if (storedFileContent == null) {
+                                    """{"files":[]}"""
+                                } else {
+                                    """{"files":[{"id":"drv_file_1","name":"optigrade_cloud_backup_v1.json","modifiedTime":"2026-11-29T10:00:00Z","size":"${storedFileContent!!.length}"}]}"""
+                                }
+                                Triple("200 OK", "application/json", filesJson)
+                            }
+                            (method == "POST" || method == "PATCH") && path.startsWith("/upload/drive/v3/files") -> {
+                                lastUploadMethod = method
+                                val jsonStart = bodyStr.indexOf("""{"app":"OptiGrade"""")
+                                val jsonEnd = bodyStr.lastIndexOf('}')
+                                if (jsonStart >= 0 && jsonEnd > jsonStart) {
+                                    storedFileContent = bodyStr.substring(jsonStart, jsonEnd + 1)
+                                }
+                                val sz = storedFileContent?.length ?: 0
+                                Triple(
+                                    "200 OK",
+                                    "application/json",
+                                    """{"id":"drv_file_1","name":"optigrade_cloud_backup_v1.json","modifiedTime":"2026-11-29T10:01:00Z","size":"$sz"}"""
+                                )
+                            }
+                            method == "GET" && path.startsWith("/drive/v3/files/drv_file_1") -> {
+                                val content = storedFileContent.orEmpty()
+                                Triple("200 OK", "application/json", content)
+                            }
+                            else -> Triple("404 Not Found", "text/plain", "Not Found")
+                        }
+
+                        val out = client.getOutputStream()
+                        val respBytes = respBody.toByteArray(StandardCharsets.UTF_8)
+                        val headers = "HTTP/1.1 $status\r\nContent-Type: $respContentType\r\nContent-Length: ${respBytes.size}\r\nConnection: close\r\n\r\n"
+                        out.write(headers.toByteArray(StandardCharsets.US_ASCII))
+                        out.write(respBytes)
+                        out.flush()
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        try {
+            val client = GoogleDriveBackupClient(
+                driveApiBaseUrl = "$baseUrl/drive/v3",
+                driveUploadBaseUrl = "$baseUrl/upload/drive/v3",
+                userInfoUrl = "$baseUrl/userinfo"
+            )
+
+            assertEquals("teacher@school.edu", client.fetchAccountEmail("test-token-123"))
+            assertTrue(sawBearerToken)
+
+            assertNull(client.findLatestBackupFile("test-token-123").getOrThrow())
+
+            val sampleSnapshot = OptiGradeBackupSnapshot(
+                quizzes = listOf(QuizTemplate(id = "q_drv_1", title = "Biology Quiz", questionCount = 5L))
+            )
+            val payloadBytes = OptiGradeBackupCodec.encodeSnapshot(sampleSnapshot)
+                .toByteArray(StandardCharsets.UTF_8)
+
+            val createdMeta = client.uploadBackup("test-token-123", payloadBytes, existingFileId = null).getOrThrow()
+            assertEquals("drv_file_1", createdMeta.fileId)
+            assertEquals("POST", lastUploadMethod)
+
+            val foundMeta = client.findLatestBackupFile("test-token-123").getOrThrow()
+            assertNotNull(foundMeta)
+            assertEquals("drv_file_1", foundMeta!!.fileId)
+
+            val updatedBytes = OptiGradeBackupCodec.encodeSnapshot(
+                sampleSnapshot.copy(
+                    quizzes = listOf(QuizTemplate(id = "q_drv_1", title = "Biology Quiz v2", questionCount = 10L))
+                )
+            ).toByteArray(StandardCharsets.UTF_8)
+            client.uploadBackup("test-token-123", updatedBytes, existingFileId = createdMeta.fileId).getOrThrow()
+            assertEquals("PATCH", lastUploadMethod)
+
+            val downloadedRaw = client.downloadBackup("test-token-123", createdMeta.fileId).getOrThrow()
+            val decoded = OptiGradeBackupCodec.decodeSnapshot(downloadedRaw).getOrThrow()
+            assertEquals("Biology Quiz v2", decoded.quizzes.first().title)
+            assertFalse(OptiGradeBackupCodec.decodeSnapshot("corrupt").isSuccess)
+        } finally {
+            running.set(false)
+            runCatching { serverSocket.close() }
+            serverThread.join(1000L)
         }
     }
 }

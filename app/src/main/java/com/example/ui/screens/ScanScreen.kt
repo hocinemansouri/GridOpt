@@ -120,6 +120,7 @@ import com.example.omr.QuestionGradeStatus
 import com.example.omr.ScanStatus
 import com.example.omr.SheetCorners
 import com.example.omr.SheetSpec
+import com.example.omr.StudentMatching
 import com.example.ui.BatchScanQueueItem
 import com.example.ui.PendingScanReview
 import com.example.ui.components.BatchQueueTrayCard
@@ -141,7 +142,6 @@ import com.example.ui.theme.RoseError
 import kotlinx.coroutines.delay
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.hypot
 import kotlin.math.min
 
 private data class LockedYFrameSnapshot(
@@ -164,6 +164,7 @@ fun ScanScreen(
     pendingReview: PendingScanReview?,
     isBusy: Boolean,
     isBatchMode: Boolean = false,
+    isBatchPaused: Boolean = false,
     batchAutoAssignRoster: Boolean = true,
     batchQueue: List<BatchScanQueueItem> = emptyList(),
     lastBatchCapturedSeq: Int = 0,
@@ -179,9 +180,12 @@ fun ScanScreen(
     onRunSampleScan: (QuizTemplate) -> Unit,
     onRunBatchSampleScan: (QuizTemplate) -> Unit = {},
     onSetBatchMode: (Boolean) -> Unit = {},
+    onToggleBatchPaused: (Boolean) -> Unit = {},
     onToggleBatchAutoAssignRoster: (Boolean) -> Unit = {},
     onInspectBatchItem: (String) -> Unit = {},
+    onRetryFailedBatchItem: (String) -> Unit = {},
     onRemoveBatchItem: (String) -> Unit = {},
+    onClearFailedBatchItems: () -> Unit = {},
     onClearBatchQueue: () -> Unit = {},
     onCommitBatchToAnalytics: () -> Unit = {},
     onTogglePendingAnswer: (Int, String) -> Unit,
@@ -273,10 +277,12 @@ fun ScanScreen(
 
         ScanModeToggleBar(
             isBatchMode = isBatchMode,
+            isBatchPaused = isBatchPaused,
             autoAssignRoster = batchAutoAssignRoster,
             hasRoster = classes.isNotEmpty() || students.isNotEmpty(),
             queueCount = batchQueue.size,
             onSetBatchMode = onSetBatchMode,
+            onToggleBatchPaused = onToggleBatchPaused,
             onToggleAutoAssignRoster = onToggleBatchAutoAssignRoster
         )
 
@@ -367,6 +373,7 @@ fun ScanScreen(
             isReviewOpen = pendingReview != null,
             isBusy = isBusy,
             isBatchMode = isBatchMode,
+            isBatchPaused = isBatchPaused,
             lastBatchCapturedSeq = lastBatchCapturedSeq,
             onRequestCameraPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
             onLiveFrameLocked = { quiz, scanOut, bmp ->
@@ -427,7 +434,9 @@ fun ScanScreen(
                 queueItems = batchQueue,
                 isBusy = isBusy,
                 onInspectItem = onInspectBatchItem,
+                onRetryItem = onRetryFailedBatchItem,
                 onRemoveItem = onRemoveBatchItem,
+                onClearFailedItems = onClearFailedBatchItems,
                 onClearQueue = onClearBatchQueue,
                 onCommitBatchToAnalytics = onCommitBatchToAnalytics
             )
@@ -474,6 +483,7 @@ private fun LiveCameraCard(
     isReviewOpen: Boolean,
     isBusy: Boolean,
     isBatchMode: Boolean,
+    isBatchPaused: Boolean = false,
     lastBatchCapturedSeq: Int,
     onRequestCameraPermission: () -> Unit,
     onLiveFrameLocked: (QuizTemplate, OmrScanOutput, Bitmap?) -> Unit,
@@ -541,7 +551,9 @@ private fun LiveCameraCard(
                 .background(Color(0xFF090E1A))
         ) {
             if (hasCameraPermission) {
-                val isAnalyzerPaused = isReviewOpen || (!isBatchMode && (isBusy || captureTriggered))
+                val isAnalyzerPaused = isReviewOpen ||
+                    (isBatchMode && isBatchPaused) ||
+                    (!isBatchMode && (isBusy || captureTriggered))
                 OmrCameraPreview(
                     quiz = selectedQuiz,
                     torchEnabled = torchEnabled,
@@ -565,12 +577,7 @@ private fun LiveCameraCard(
                             } else if (prev != null) {
                                 swapAbsentFrames = 0
                                 val minDim = min(out.imageWidth, out.imageHeight).coerceAtLeast(1).toFloat()
-                                val shift = maxOf(
-                                    hypot(cur.topLeft.x - prev.topLeft.x, cur.topLeft.y - prev.topLeft.y),
-                                    hypot(cur.topRight.x - prev.topRight.x, cur.topRight.y - prev.topRight.y),
-                                    hypot(cur.bottomLeft.x - prev.bottomLeft.x, cur.bottomLeft.y - prev.bottomLeft.y),
-                                    hypot(cur.bottomRight.x - prev.bottomRight.x, cur.bottomRight.y - prev.bottomRight.y)
-                                )
+                                val shift = cur.largestMarkerShiftFrom(prev)
                                 if ((shift / minDim) >= UiConfig.Scanner.BatchSameSheetShiftThreshold) {
                                     awaitingSheetSwap = false
                                     lastCapturedCorners = null
@@ -623,6 +630,7 @@ private fun LiveCameraCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val (pillText, pillColor) = when {
+                        isBatchMode && isBatchPaused -> s.batchPausedPill to AmberWarn
                         isBatchMode && awaitingSheetSwap -> s.swapSheetPrompt to OpticalTeal
                         liveOverlay?.status == ScanStatus.LOCKED_AND_GRADED -> s.fourCornersLocked to EmeraldGrade
                         liveOverlay?.status == ScanStatus.PARTIAL_MARKERS -> s.alignFourCorners to AmberWarn
@@ -820,6 +828,7 @@ private fun OmrCameraPreview(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
+                implementationMode = PreviewView.ImplementationMode.COMPATIBLE
                 scaleType = PreviewView.ScaleType.FIT_CENTER
             }
 
@@ -1006,6 +1015,10 @@ private fun ScanReviewDialog(
     val gradedNames = remember(existingResults, review.quiz.id) {
         existingResults.filter { it.quizId == review.quiz.id }
             .map { it.studentName.trim().lowercase() }.toSet()
+    }
+    // Warn (but still allow saving) when this student already has a saved result for the exam.
+    val alreadyGraded = remember(existingResults, review.quiz.id, review.studentId, review.studentName) {
+        StudentMatching.findDuplicate(review.quiz.id, review.studentId, review.studentName, existingResults) != null
     }
 
     Dialog(
@@ -1309,6 +1322,17 @@ private fun ScanReviewDialog(
                                 placeholder = { Text("1042") },
                                 singleLine = true,
                                 modifier = Modifier.weight(0.8f)
+                            )
+                        }
+                    }
+
+                    if (alreadyGraded) {
+                        item {
+                            Text(
+                                text = s.duplicateStudentWarning,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AmberWarn,
+                                modifier = Modifier.testTag("review_duplicate_student_warning")
                             )
                         }
                     }

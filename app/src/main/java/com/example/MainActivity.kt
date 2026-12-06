@@ -1,11 +1,15 @@
 package com.example
 
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -32,6 +36,7 @@ import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Quiz
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
@@ -45,8 +50,10 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -55,6 +62,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +78,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.core.content.IntentCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -90,6 +99,7 @@ import com.example.i18n.AppStrings
 import com.example.i18n.EnStrings
 import com.example.i18n.LocalAppStrings
 import com.example.i18n.buildArabicStrings
+import com.example.omr.ExamVersions
 import com.example.server.MobileHostServer
 import com.example.ui.BatchItemStatus
 import com.example.ui.OptiGradeViewModel
@@ -97,6 +107,8 @@ import com.example.ui.UiState
 import com.example.ui.config.UiConfig
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.ClassesScreen
+import com.example.ui.screens.ExamHistoryScreen
+import com.example.ui.screens.ExamImportDialog
 import com.example.ui.screens.ExamTemplateEditScreen
 import com.example.ui.screens.HostScreen
 import com.example.ui.screens.QuizEditorScreen
@@ -107,12 +119,38 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.OptiGradeTheme
 
 class MainActivity : ComponentActivity() {
+    /** An exam file handed to the app through "Open with" or "Share to", until the app takes it. */
+    private val incomingExamUri: MutableState<Uri?> = mutableStateOf(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // A recreated activity (rotation, or a relaunch from Recents) gets the old intent again.
+        val relaunched = savedInstanceState != null ||
+            (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (!relaunched) incomingExamUri.value = examFileUri(intent)
         setContent {
-            OptiGradeApp()
+            OptiGradeApp(
+                incomingExamUri = incomingExamUri.value,
+                onIncomingHandled = { incomingExamUri.value = null }
+            )
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        examFileUri(intent)?.let { incomingExamUri.value = it }
+    }
+}
+
+/** The file a VIEW ("Open with") or SEND ("Share to") intent carries; null for anything else. */
+private fun examFileUri(intent: Intent?): Uri? {
+    if (intent == null) return null
+    return when (intent.action) {
+        Intent.ACTION_VIEW -> intent.data
+        Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+        else -> null
     }
 }
 
@@ -130,9 +168,18 @@ private enum class AppDestination(
 }
 
 private const val ROUTE_SETTINGS = "settings"
+private const val ROUTE_EXAM_HISTORY = "exam_history"
 private const val ROUTE_HOST = "host"
 private const val ROUTE_TEMPLATE_EDITOR = "template_editor/{quizId}"
 private const val ROUTE_QUIZ_EDITOR = "quiz_editor?quizId={quizId}"
+
+private val TOP_LEVEL_TAB_ROUTES = setOf(
+    AppDestination.QUIZZES.route,
+    AppDestination.CLASSES.route,
+    AppDestination.SCAN.route,
+    AppDestination.RESULTS.route,
+    AppDestination.REPORTS.route
+)
 
 private fun AppDestination.label(s: AppStrings): String = when (this) {
     AppDestination.QUIZZES -> s.navQuizzes
@@ -144,7 +191,10 @@ private fun AppDestination.label(s: AppStrings): String = when (this) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun OptiGradeApp() {
+fun OptiGradeApp(
+    incomingExamUri: Uri? = null,
+    onIncomingHandled: () -> Unit = {}
+) {
     val context = LocalContext.current
 
     val viewModel: OptiGradeViewModel = viewModel(
@@ -160,6 +210,13 @@ fun OptiGradeApp() {
             }
         }
     )
+
+    // An exam file from "Open with" / "Share to": open it once, then clear it.
+    LaunchedEffect(incomingExamUri) {
+        val uri = incomingExamUri ?: return@LaunchedEffect
+        viewModel.openSharedExamFile(context, uri)
+        onIncomingHandled()
+    }
 
     val isArabic by viewModel.isArabic.collectAsStateWithLifecycle()
     val arabicNumeralStyle by viewModel.arabicNumeralStyle.collectAsStateWithLifecycle()
@@ -192,36 +249,8 @@ fun OptiGradeApp() {
         }
     }
 
-    val customTypes by viewModel.customTypesState.collectAsStateWithLifecycle()
-    val defaultScoringMode by viewModel.defaultScoringMode.collectAsStateWithLifecycle()
-    val defaultPointsPerQuestion by viewModel.defaultPointsPerQuestion.collectAsStateWithLifecycle()
-    val defaultSchoolName by viewModel.defaultSchoolName.collectAsStateWithLifecycle()
-    val defaultSubject by viewModel.defaultSubject.collectAsStateWithLifecycle()
-    val defaultCurriculum by viewModel.defaultCurriculum.collectAsStateWithLifecycle()
-    val defaultExamTime by viewModel.defaultExamTime.collectAsStateWithLifecycle()
-    val examTimePresets by viewModel.examTimePresets.collectAsStateWithLifecycle()
-    val defaultExamLayout by viewModel.defaultExamLayout.collectAsStateWithLifecycle()
-    val savedLayoutTemplates by viewModel.savedLayoutTemplates.collectAsStateWithLifecycle()
-    val quizzesState by viewModel.quizzesState.collectAsStateWithLifecycle()
-    val resultsState by viewModel.resultsState.collectAsStateWithLifecycle()
-    val classesState by viewModel.classesState.collectAsStateWithLifecycle()
-    val studentsState by viewModel.studentsState.collectAsStateWithLifecycle()
-    val selectedQuiz by viewModel.selectedQuiz.collectAsStateWithLifecycle()
-    val selectedClass by viewModel.selectedClass.collectAsStateWithLifecycle()
-    val selectedRosterStudent by viewModel.selectedRosterStudent.collectAsStateWithLifecycle()
-    val selectedAnalytics by viewModel.selectedAnalytics.collectAsStateWithLifecycle()
-    val pendingReview by viewModel.pendingReview.collectAsStateWithLifecycle()
-    val isBatchMode by viewModel.isBatchMode.collectAsStateWithLifecycle()
-    val batchAutoAssignRoster by viewModel.batchAutoAssignRoster.collectAsStateWithLifecycle()
-    val batchQueue by viewModel.batchQueue.collectAsStateWithLifecycle()
-    val lastBatchCapturedSeq by viewModel.lastBatchCapturedSeq.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
-    val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
-    val hostState by viewModel.hostState.collectAsStateWithLifecycle()
-
-    val readyBatchCount = remember(batchQueue) {
-        batchQueue.count { it.status == BatchItemStatus.READY || it.status == BatchItemStatus.NEEDS_CHECK }
-    }
+    val readyBatchCount by viewModel.readyBatchCount.collectAsStateWithLifecycle()
 
     var pendingPreviewQuizId by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -230,19 +259,37 @@ fun OptiGradeApp() {
     }
     val layoutDirection = if (isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr
 
-    val quizzes = (quizzesState as? UiState.Success)?.data.orEmpty()
-    val results = (resultsState as? UiState.Success)?.data.orEmpty()
-    val classes = (classesState as? UiState.Success)?.data.orEmpty()
-    val students = (studentsState as? UiState.Success)?.data.orEmpty()
+    val pendingExamImport by viewModel.pendingExamImport.collectAsStateWithLifecycle()
+    // Rulings R4/R11: set when an import from the code scanner with a versioned exam has been saved.
+    // The import's own status message ("Imported …") then carries the action, so one snackbar shows both.
+    var offerScanNextVersion by remember { mutableStateOf(false) }
+    // Consumed by QuizzesScreen, which owns the scanner.
+    var examScanRequested by rememberSaveable { mutableStateOf(false) }
 
+    val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(statusMessage) {
         val msg = statusMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(msg)
+        val offerScanNext = offerScanNextVersion
+        offerScanNextVersion = false
+        if (offerScanNext) {
+            val result = snackbarHostState.showSnackbar(
+                message = msg,
+                actionLabel = appStrings.scanNextVersionBtn,
+                duration = SnackbarDuration.Long
+            )
+            // The scanner is on the exam list; anywhere else (an editor, say) the action does nothing.
+            if (result == SnackbarResult.ActionPerformed &&
+                navController.currentDestination?.route == AppDestination.QUIZZES.route
+            ) {
+                examScanRequested = true
+            }
+        } else {
+            snackbarHostState.showSnackbar(msg)
+        }
         viewModel.clearStatusMessage()
     }
 
-    val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: AppDestination.QUIZZES.route
 
@@ -295,6 +342,28 @@ fun OptiGradeApp() {
                             }
                         },
                         actions = {
+                            IconButton(
+                                onClick = {
+                                    if (currentRoute == ROUTE_EXAM_HISTORY) {
+                                        navController.popBackStack()
+                                    } else {
+                                        navigateTab(ROUTE_EXAM_HISTORY)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("topbar_history_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.History,
+                                    contentDescription = appStrings.navExamHistory,
+                                    tint = if (currentRoute == ROUTE_EXAM_HISTORY) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
                             IconButton(
                                 onClick = {
                                     if (currentRoute == ROUTE_SETTINGS) {
@@ -414,13 +483,52 @@ fun OptiGradeApp() {
                     NavHost(
                         navController = navController,
                         startDestination = AppDestination.QUIZZES.route,
-                        enterTransition = { fadeIn(animationSpec = tween(UiConfig.Layout.NavTransitionDurationMs)) },
-                        exitTransition = { fadeOut(animationSpec = tween(UiConfig.Layout.NavTransitionDurationMs)) },
-                        popEnterTransition = { fadeIn(animationSpec = tween(UiConfig.Layout.NavTransitionDurationMs)) },
-                        popExitTransition = { fadeOut(animationSpec = tween(UiConfig.Layout.NavTransitionDurationMs)) },
+                        enterTransition = {
+                            if (initialState.destination.route in TOP_LEVEL_TAB_ROUTES &&
+                                targetState.destination.route in TOP_LEVEL_TAB_ROUTES
+                            ) {
+                                EnterTransition.None
+                            } else {
+                                fadeIn(animationSpec = tween(90))
+                            }
+                        },
+                        exitTransition = {
+                            if (initialState.destination.route in TOP_LEVEL_TAB_ROUTES &&
+                                targetState.destination.route in TOP_LEVEL_TAB_ROUTES
+                            ) {
+                                ExitTransition.None
+                            } else {
+                                fadeOut(animationSpec = tween(90))
+                            }
+                        },
+                        popEnterTransition = {
+                            if (initialState.destination.route in TOP_LEVEL_TAB_ROUTES &&
+                                targetState.destination.route in TOP_LEVEL_TAB_ROUTES
+                            ) {
+                                EnterTransition.None
+                            } else {
+                                fadeIn(animationSpec = tween(90))
+                            }
+                        },
+                        popExitTransition = {
+                            if (initialState.destination.route in TOP_LEVEL_TAB_ROUTES &&
+                                targetState.destination.route in TOP_LEVEL_TAB_ROUTES
+                            ) {
+                                ExitTransition.None
+                            } else {
+                                fadeOut(animationSpec = tween(90))
+                            }
+                        },
                         modifier = Modifier.weight(1f)
                     ) {
                         composable(AppDestination.QUIZZES.route) {
+                            val quizzesState by viewModel.quizzesState.collectAsStateWithLifecycle()
+                            val selectedQuiz by viewModel.selectedQuiz.collectAsStateWithLifecycle()
+                            val defaultSchoolName by viewModel.defaultSchoolName.collectAsStateWithLifecycle()
+                            val defaultSubject by viewModel.defaultSubject.collectAsStateWithLifecycle()
+                            val defaultCurriculum by viewModel.defaultCurriculum.collectAsStateWithLifecycle()
+                            val defaultExamTime by viewModel.defaultExamTime.collectAsStateWithLifecycle()
+
                             QuizzesScreen(
                                 quizzesState = quizzesState,
                                 selectedQuiz = selectedQuiz,
@@ -432,6 +540,11 @@ fun OptiGradeApp() {
                                 onConsumePendingPreview = { pendingPreviewQuizId = null },
                                 onSelectQuiz = viewModel::selectQuiz,
                                 onNavigateToScan = { navigateTab(AppDestination.SCAN.route) },
+                                onBatchScan = { quiz ->
+                                    viewModel.launchBatchScanForQuiz(quiz.id)
+                                    navigateTab(AppDestination.SCAN.route)
+                                },
+                                onOpenHistory = { navigateTab(ROUTE_EXAM_HISTORY) },
                                 onCreateQuiz = {
                                     navController.navigate("quiz_editor")
                                 },
@@ -462,6 +575,11 @@ fun OptiGradeApp() {
                                 onImportExcelIntoQuiz = { uri, quiz ->
                                     viewModel.importExamSpreadsheetIntoQuiz(context, uri, quiz)
                                 },
+                                onShareExamFile = { exams -> viewModel.shareExamFile(context, exams) },
+                                onOpenSharedExamFile = { uri -> viewModel.openSharedExamFile(context, uri) },
+                                onOpenSharedExamCode = viewModel::openSharedExamCode,
+                                examScanRequested = examScanRequested,
+                                onExamScanRequestConsumed = { examScanRequested = false },
                                 onGenerateShuffledVersions = { baseQuiz, versionCount, keepOriginal, shuffleOpts, exportPdf, includeOmr, includeKey, share, onDone ->
                                     viewModel.generateShuffledVersions(
                                         context = context,
@@ -489,6 +607,18 @@ fun OptiGradeApp() {
                                 }
                             )
                         ) { entry ->
+                            val quizzesState by viewModel.quizzesState.collectAsStateWithLifecycle()
+                            val quizzes = (quizzesState as? UiState.Success)?.data.orEmpty()
+                            val customTypes by viewModel.customTypesState.collectAsStateWithLifecycle()
+                            val defaultScoringMode by viewModel.defaultScoringMode.collectAsStateWithLifecycle()
+                            val defaultPointsPerQuestion by viewModel.defaultPointsPerQuestion.collectAsStateWithLifecycle()
+                            val defaultSchoolName by viewModel.defaultSchoolName.collectAsStateWithLifecycle()
+                            val defaultSubject by viewModel.defaultSubject.collectAsStateWithLifecycle()
+                            val defaultCurriculum by viewModel.defaultCurriculum.collectAsStateWithLifecycle()
+                            val defaultExamTime by viewModel.defaultExamTime.collectAsStateWithLifecycle()
+                            val defaultExamLayout by viewModel.defaultExamLayout.collectAsStateWithLifecycle()
+                            val savedLayoutTemplates by viewModel.savedLayoutTemplates.collectAsStateWithLifecycle()
+
                             val quizId = entry.arguments?.getString("quizId").orEmpty()
                             val targetQuiz = if (quizId.isNotBlank()) {
                                 quizzes.firstOrNull { it.id == quizId }
@@ -530,6 +660,11 @@ fun OptiGradeApp() {
                             )
                         }
                         composable(AppDestination.CLASSES.route) {
+                            val classesState by viewModel.classesState.collectAsStateWithLifecycle()
+                            val studentsState by viewModel.studentsState.collectAsStateWithLifecycle()
+                            val selectedClass by viewModel.selectedClass.collectAsStateWithLifecycle()
+                            val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+
                             ClassesScreen(
                                 classesState = classesState,
                                 studentsState = studentsState,
@@ -554,6 +689,16 @@ fun OptiGradeApp() {
                             )
                         }
                         composable(ROUTE_TEMPLATE_EDITOR) { entry ->
+                            val quizzesState by viewModel.quizzesState.collectAsStateWithLifecycle()
+                            val quizzes = (quizzesState as? UiState.Success)?.data.orEmpty()
+                            val selectedQuiz by viewModel.selectedQuiz.collectAsStateWithLifecycle()
+                            val defaultSchoolName by viewModel.defaultSchoolName.collectAsStateWithLifecycle()
+                            val defaultSubject by viewModel.defaultSubject.collectAsStateWithLifecycle()
+                            val defaultCurriculum by viewModel.defaultCurriculum.collectAsStateWithLifecycle()
+                            val defaultExamTime by viewModel.defaultExamTime.collectAsStateWithLifecycle()
+                            val defaultExamLayout by viewModel.defaultExamLayout.collectAsStateWithLifecycle()
+                            val savedLayoutTemplates by viewModel.savedLayoutTemplates.collectAsStateWithLifecycle()
+
                             val quizId = entry.arguments?.getString("quizId").orEmpty()
                             val targetQuiz = quizzes.firstOrNull { it.id == quizId } ?: selectedQuiz
                             ExamTemplateEditScreen(
@@ -583,6 +728,26 @@ fun OptiGradeApp() {
                             )
                         }
                         composable(AppDestination.SCAN.route) {
+                            val quizzesState by viewModel.quizzesState.collectAsStateWithLifecycle()
+                            val resultsState by viewModel.resultsState.collectAsStateWithLifecycle()
+                            val classesState by viewModel.classesState.collectAsStateWithLifecycle()
+                            val studentsState by viewModel.studentsState.collectAsStateWithLifecycle()
+                            val selectedQuiz by viewModel.selectedQuiz.collectAsStateWithLifecycle()
+                            val selectedClass by viewModel.selectedClass.collectAsStateWithLifecycle()
+                            val selectedRosterStudent by viewModel.selectedRosterStudent.collectAsStateWithLifecycle()
+                            val pendingReview by viewModel.pendingReview.collectAsStateWithLifecycle()
+                            val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+                            val isBatchMode by viewModel.isBatchMode.collectAsStateWithLifecycle()
+                            val isBatchPaused by viewModel.isBatchPaused.collectAsStateWithLifecycle()
+                            val batchAutoAssignRoster by viewModel.batchAutoAssignRoster.collectAsStateWithLifecycle()
+                            val batchQueue by viewModel.batchQueue.collectAsStateWithLifecycle()
+                            val lastBatchCapturedSeq by viewModel.lastBatchCapturedSeq.collectAsStateWithLifecycle()
+
+                            val quizzes = (quizzesState as? UiState.Success)?.data.orEmpty()
+                            val results = (resultsState as? UiState.Success)?.data.orEmpty()
+                            val classes = (classesState as? UiState.Success)?.data.orEmpty()
+                            val students = (studentsState as? UiState.Success)?.data.orEmpty()
+
                             BackHandler(enabled = pendingReview == null) {
                                 navigateTab(AppDestination.QUIZZES.route)
                             }
@@ -597,6 +762,7 @@ fun OptiGradeApp() {
                                 pendingReview = pendingReview,
                                 isBusy = isBusy,
                                 isBatchMode = isBatchMode,
+                                isBatchPaused = isBatchPaused,
                                 batchAutoAssignRoster = batchAutoAssignRoster,
                                 batchQueue = batchQueue,
                                 lastBatchCapturedSeq = lastBatchCapturedSeq,
@@ -616,9 +782,12 @@ fun OptiGradeApp() {
                                 onRunSampleScan = viewModel::runSampleScanSimulation,
                                 onRunBatchSampleScan = viewModel::enqueueSampleScanInBatch,
                                 onSetBatchMode = viewModel::setBatchMode,
+                                onToggleBatchPaused = viewModel::setBatchPaused,
                                 onToggleBatchAutoAssignRoster = viewModel::setBatchAutoAssignRoster,
                                 onInspectBatchItem = viewModel::inspectBatchItem,
+                                onRetryFailedBatchItem = viewModel::retryFailedBatchItem,
                                 onRemoveBatchItem = viewModel::removeBatchItem,
+                                onClearFailedBatchItems = viewModel::removeFailedBatchItems,
                                 onClearBatchQueue = { viewModel.clearBatchQueue() },
                                 onCommitBatchToAnalytics = {
                                     viewModel.commitBatchQueueToAnalytics { count ->
@@ -637,6 +806,15 @@ fun OptiGradeApp() {
                             )
                         }
                         composable(AppDestination.RESULTS.route) {
+                            val quizzesState by viewModel.quizzesState.collectAsStateWithLifecycle()
+                            val resultsState by viewModel.resultsState.collectAsStateWithLifecycle()
+                            val classesState by viewModel.classesState.collectAsStateWithLifecycle()
+                            val selectedQuiz by viewModel.selectedQuiz.collectAsStateWithLifecycle()
+                            val selectedClass by viewModel.selectedClass.collectAsStateWithLifecycle()
+
+                            val quizzes = (quizzesState as? UiState.Success)?.data.orEmpty()
+                            val classes = (classesState as? UiState.Success)?.data.orEmpty()
+
                             ResultsScreen(
                                 quizzes = quizzes,
                                 selectedQuiz = selectedQuiz,
@@ -650,6 +828,16 @@ fun OptiGradeApp() {
                             )
                         }
                         composable(AppDestination.REPORTS.route) {
+                            val quizzesState by viewModel.quizzesState.collectAsStateWithLifecycle()
+                            val resultsState by viewModel.resultsState.collectAsStateWithLifecycle()
+                            val selectedQuiz by viewModel.selectedQuiz.collectAsStateWithLifecycle()
+                            val selectedAnalytics by viewModel.selectedAnalytics.collectAsStateWithLifecycle()
+                            val batchQueue by viewModel.batchQueue.collectAsStateWithLifecycle()
+                            val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+
+                            val quizzes = (quizzesState as? UiState.Success)?.data.orEmpty()
+                            val results = (resultsState as? UiState.Success)?.data.orEmpty()
+
                             val pendingBatchForQuiz = remember(batchQueue, selectedQuiz?.id) {
                                 val targetId = selectedQuiz?.id
                                 batchQueue.count {
@@ -677,7 +865,40 @@ fun OptiGradeApp() {
                                 }
                             )
                         }
+                        composable(ROUTE_EXAM_HISTORY) {
+                            val examHistoryState by viewModel.examHistoryState.collectAsStateWithLifecycle()
+                            val quizzesState by viewModel.quizzesState.collectAsStateWithLifecycle()
+                            val quizzes = (quizzesState as? UiState.Success)?.data.orEmpty()
+
+                            BackHandler {
+                                navController.popBackStack()
+                            }
+                            ExamHistoryScreen(
+                                historyState = examHistoryState,
+                                quizzes = quizzes,
+                                onOpenAnalytics = { quizId ->
+                                    viewModel.selectQuiz(quizId)
+                                    navigateTab(AppDestination.REPORTS.route)
+                                },
+                                onOpenResults = { quizId ->
+                                    viewModel.selectQuiz(quizId)
+                                    navigateTab(AppDestination.RESULTS.route)
+                                },
+                                onLaunchBatchScan = { quizId ->
+                                    viewModel.launchBatchScanForQuiz(quizId)
+                                    navigateTab(AppDestination.SCAN.route)
+                                },
+                                onDeleteEntry = viewModel::deleteExamHistoryEntry,
+                                onClearHistory = viewModel::clearExamHistory
+                            )
+                        }
                         composable(ROUTE_HOST) {
+                            val hostState by viewModel.hostState.collectAsStateWithLifecycle()
+                            val quizzesState by viewModel.quizzesState.collectAsStateWithLifecycle()
+                            val resultsState by viewModel.resultsState.collectAsStateWithLifecycle()
+                            val quizzes = (quizzesState as? UiState.Success)?.data.orEmpty()
+                            val results = (resultsState as? UiState.Success)?.data.orEmpty()
+
                             HostScreen(
                                 hostState = hostState,
                                 quizCount = quizzes.size,
@@ -693,6 +914,23 @@ fun OptiGradeApp() {
                             )
                         }
                         composable(ROUTE_SETTINGS) {
+                            val customTypes by viewModel.customTypesState.collectAsStateWithLifecycle()
+                            val defaultScoringMode by viewModel.defaultScoringMode.collectAsStateWithLifecycle()
+                            val defaultPointsPerQuestion by viewModel.defaultPointsPerQuestion.collectAsStateWithLifecycle()
+                            val defaultSchoolName by viewModel.defaultSchoolName.collectAsStateWithLifecycle()
+                            val defaultSubject by viewModel.defaultSubject.collectAsStateWithLifecycle()
+                            val defaultCurriculum by viewModel.defaultCurriculum.collectAsStateWithLifecycle()
+                            val defaultExamTime by viewModel.defaultExamTime.collectAsStateWithLifecycle()
+                            val examTimePresets by viewModel.examTimePresets.collectAsStateWithLifecycle()
+                            val defaultExamLayout by viewModel.defaultExamLayout.collectAsStateWithLifecycle()
+                            val savedLayoutTemplates by viewModel.savedLayoutTemplates.collectAsStateWithLifecycle()
+                            val hostState by viewModel.hostState.collectAsStateWithLifecycle()
+                            val driveBackupState by viewModel.driveBackupState.collectAsStateWithLifecycle()
+                            val quizzesState by viewModel.quizzesState.collectAsStateWithLifecycle()
+                            val resultsState by viewModel.resultsState.collectAsStateWithLifecycle()
+                            val quizzes = (quizzesState as? UiState.Success)?.data.orEmpty()
+                            val results = (resultsState as? UiState.Success)?.data.orEmpty()
+
                             BackHandler {
                                 navController.popBackStack()
                             }
@@ -735,11 +973,45 @@ fun OptiGradeApp() {
                                 },
                                 onOpenHostConsole = {
                                     navController.navigate(ROUTE_HOST) { launchSingleTop = true }
+                                },
+                                driveBackupState = driveBackupState,
+                                onRequestDriveAction = { action, launchSender ->
+                                    viewModel.requestDriveAction(context, action, launchSender)
+                                },
+                                onDriveAuthActivityResult = { resCode, data ->
+                                    viewModel.handleDriveAuthorizationResult(context, resCode, data)
+                                },
+                                onDisconnectDrive = viewModel::disconnectGoogleDrive,
+                                onToggleDriveAutoBackup = viewModel::setDriveAutoBackupEnabled,
+                                onExportBackupFile = { uri ->
+                                    viewModel.exportBackupToUri(context, uri)
+                                },
+                                onImportBackupFile = { uri ->
+                                    viewModel.importBackupFromUri(context, uri)
                                 }
                             )
                         }
                     }
                 }
+            }
+
+            // Here rather than in QuizzesScreen, so a file from "Open with" shows it on any screen
+            // without leaving that screen (ruling R8).
+            pendingExamImport?.let { pending ->
+                ExamImportDialog(
+                    pending = pending,
+                    onConfirm = { choice ->
+                        // Drop any older message first, so "Imported …" always arrives as a new value
+                        // (a StateFlow skips a value equal to the current one) and gets the offer.
+                        viewModel.clearStatusMessage()
+                        // Called only after a successful save, just before "Imported …" (ruling R11).
+                        viewModel.confirmExamImport(choice) { saved ->
+                            offerScanNextVersion = pending.fromCode &&
+                                saved.any { ExamVersions.versionLetter(it) != null }
+                        }
+                    },
+                    onCancel = viewModel::cancelExamImport
+                )
             }
         }
         }

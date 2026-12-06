@@ -4,6 +4,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,18 +35,25 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.StopCircle
@@ -58,6 +69,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -81,9 +93,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.backup.DriveBackupState
 import com.example.data.model.AppThemeMode
 import com.example.data.model.ArabicNumeralStyle
 import com.example.data.model.CustomQuestionType
@@ -92,13 +106,20 @@ import com.example.data.model.OmrBoxPlacement
 import com.example.data.model.QuestionType
 import com.example.data.model.ScoringMode
 import com.example.i18n.LocalAppStrings
+import com.example.server.HostSecurity
 import com.example.server.HostServerState
+import com.example.ui.DrivePendingAction
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.QuestionTypePill
 import com.example.ui.components.SyncDialogWindowLayoutDirection
 import com.example.ui.config.UiConfig
 import com.example.ui.theme.EmeraldGrade
 import com.example.ui.theme.JetBrainsMonoFamily
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val backupDateFormatter = ThreadLocal<Pair<Boolean, SimpleDateFormat>>()
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -138,6 +159,13 @@ fun SettingsScreen(
     onUpdatePin: (Boolean, String) -> Unit = { _, _ -> },
     onShowMessage: (String) -> Unit = {},
     onOpenHostConsole: () -> Unit = {},
+    driveBackupState: DriveBackupState = DriveBackupState(),
+    onRequestDriveAction: (DrivePendingAction, (IntentSenderRequest) -> Unit) -> Unit = { _, _ -> },
+    onDriveAuthActivityResult: (Int, Intent?) -> Unit = { _, _ -> },
+    onDisconnectDrive: () -> Unit = {},
+    onToggleDriveAutoBackup: (Boolean) -> Unit = {},
+    onExportBackupFile: (Uri) -> Unit = {},
+    onImportBackupFile: (Uri) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val s = LocalAppStrings.current
@@ -145,6 +173,24 @@ fun SettingsScreen(
     var showCreateDialog by rememberSaveable { mutableStateOf(false) }
     var editingCustomTypeId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteConfirmTypeId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showRestoreDriveConfirm by rememberSaveable { mutableStateOf(false) }
+    var pendingRestoreUri by remember { mutableStateOf<Uri?>(null) }
+
+    val driveAuthLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        onDriveAuthActivityResult(result.resultCode, result.data)
+    }
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) onExportBackupFile(uri)
+    }
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) pendingRestoreUri = uri
+    }
 
     var pointsInput by rememberSaveable { mutableStateOf(defaultPointsPerQuestion.toString()) }
     LaunchedEffect(defaultPointsPerQuestion) {
@@ -203,7 +249,7 @@ fun SettingsScreen(
         contentPadding = PaddingValues(UiConfig.Layout.ScreenHorizontalPadding),
         verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.SectionGap)
     ) {
-        item {
+        item(key = "settings_header", contentType = "header") {
             Column {
                 Text(s.settingsHeading, style = MaterialTheme.typography.headlineSmall)
                 Text(
@@ -215,7 +261,7 @@ fun SettingsScreen(
         }
 
         // Language Section
-        item {
+        item(key = "language", contentType = "settings_card") {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -280,7 +326,7 @@ fun SettingsScreen(
         }
 
         // Appearance & Theme Mode (Light / Dark / System)
-        item {
+        item(key = "appearance", contentType = "settings_card") {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -330,8 +376,285 @@ fun SettingsScreen(
             }
         }
 
+        // Google Drive Cloud Backup & Reinstall-Safe File Archive
+        item(key = "drive_backup", contentType = "settings_card") {
+            val formattedBackupTime = remember(driveBackupState.lastBackupAtMillis, s.isArabic) {
+                if (driveBackupState.lastBackupAtMillis <= 0L) {
+                    ""
+                } else {
+                    val cached = backupDateFormatter.get()
+                    val fmt = if (cached != null && cached.first == s.isArabic) {
+                        cached.second
+                    } else {
+                        val locale = if (s.isArabic) Locale("ar") else Locale.getDefault()
+                        SimpleDateFormat("MMM d, yyyy • HH:mm", locale).also {
+                            backupDateFormatter.set(s.isArabic to it)
+                        }
+                    }
+                    s.localizedDigits(fmt.format(Date(driveBackupState.lastBackupAtMillis)))
+                }
+            }
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(
+                    1.dp,
+                    if (driveBackupState.isConnected) EmeraldGrade.copy(alpha = 0.55f)
+                    else MaterialTheme.colorScheme.outlineVariant
+                ),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_drive_backup_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = if (driveBackupState.isConnected) Icons.Rounded.CloudDone else Icons.Rounded.Backup,
+                                contentDescription = null,
+                                tint = if (driveBackupState.isConnected) EmeraldGrade else MaterialTheme.colorScheme.primary
+                            )
+                            Column {
+                                Text(s.driveBackupSectionTitle, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = s.driveBackupSectionSubtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    if (driveBackupState.isSyncing) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(999.dp))
+                            )
+                            Text(
+                                text = s.driveSyncingLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = if (driveBackupState.isConnected) {
+                            EmeraldGrade.copy(alpha = 0.10f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = if (driveBackupState.isConnected) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                                        contentDescription = null,
+                                        tint = if (driveBackupState.isConnected) EmeraldGrade else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = if (driveBackupState.isConnected) {
+                                            driveBackupState.connectedEmail.ifBlank { s.driveConnectedLabel }
+                                        } else {
+                                            s.driveNotConnectedLabel
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (driveBackupState.isConnected) {
+                                    TextButton(
+                                        onClick = onDisconnectDrive,
+                                        enabled = !driveBackupState.isSyncing,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("settings_drive_disconnect_btn")
+                                    ) {
+                                        Text(s.driveDisconnectBtn, color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                            Text(
+                                text = if (driveBackupState.lastBackupAtMillis > 0L) {
+                                    val summaryPart = if (driveBackupState.lastBackupSummary.isNotBlank()) {
+                                        " (${s.localizedDigits(driveBackupState.lastBackupSummary)})"
+                                    } else {
+                                        ""
+                                    }
+                                    "${s.driveLastBackupPrefix}: $formattedBackupTime$summaryPart"
+                                } else {
+                                    s.driveNeverBackedUp
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (driveBackupState.statusNote.isNotBlank()) {
+                                Text(
+                                    text = driveBackupState.statusNote,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+
+                    if (!driveBackupState.isConnected) {
+                        Button(
+                            onClick = {
+                                onRequestDriveAction(DrivePendingAction.CONNECT_ONLY) { req ->
+                                    driveAuthLauncher.launch(req)
+                                }
+                            },
+                            enabled = !driveBackupState.isSyncing,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_drive_connect_btn")
+                        ) {
+                            Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(s.driveConnectBtn)
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    onRequestDriveAction(DrivePendingAction.BACKUP) { req ->
+                                        driveAuthLauncher.launch(req)
+                                    }
+                                },
+                                enabled = !driveBackupState.isSyncing,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("settings_drive_backup_btn")
+                            ) {
+                                Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(s.driveBackupNowBtn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            FilledTonalButton(
+                                onClick = { showRestoreDriveConfirm = true },
+                                enabled = !driveBackupState.isSyncing,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("settings_drive_restore_btn")
+                            ) {
+                                Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(s.driveRestoreNowBtn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(s.driveAutoBackupTitle, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = s.driveAutoBackupSubtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = driveBackupState.autoBackupEnabled,
+                                onCheckedChange = onToggleDriveAutoBackup,
+                                enabled = !driveBackupState.isSyncing,
+                                modifier = Modifier.testTag("settings_drive_auto_switch")
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Text(
+                        text = s.driveFileFallbackHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { exportBackupLauncher.launch("optigrade_backup.json") },
+                            enabled = !driveBackupState.isSyncing,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("settings_export_json_btn")
+                        ) {
+                            Icon(Icons.Rounded.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(s.driveExportJsonBtn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                            },
+                            enabled = !driveBackupState.isSyncing,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("settings_import_json_btn")
+                        ) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(s.driveImportJsonBtn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+
         // PC & LAN Sharing (Mobile Host) Section
-        item {
+        item(key = "mobile_host", contentType = "settings_card") {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(
@@ -505,6 +828,12 @@ fun SettingsScreen(
                                 if (filtered.isNotBlank()) onUpdatePin(pinEnabled, filtered)
                             },
                             label = { Text(s.browserPinLabel) },
+                            isError = pinCode.length < HostSecurity.MIN_PIN_LENGTH,
+                            supportingText = if (pinCode.length < HostSecurity.MIN_PIN_LENGTH) {
+                                { Text(s.pinTooShortHint) }
+                            } else {
+                                null
+                            },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier
@@ -560,7 +889,7 @@ fun SettingsScreen(
         }
 
         // School, Subject & Exam Time Header Defaults
-        item {
+        item(key = "exam_defaults", contentType = "settings_card") {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -745,7 +1074,7 @@ fun SettingsScreen(
         }
 
         // Saved Exam Layouts & Templates
-        item {
+        item(key = "layout_templates", contentType = "settings_card") {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -928,7 +1257,7 @@ fun SettingsScreen(
         }
 
         // Default Quiz Preferences
-        item {
+        item(key = "default_quiz_prefs", contentType = "settings_card") {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -979,7 +1308,7 @@ fun SettingsScreen(
         }
 
         // Built-In Question Types Overview
-        item {
+        item(key = "builtin_types", contentType = "settings_card") {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -1012,7 +1341,7 @@ fun SettingsScreen(
         }
 
         // Custom Question Types Header + Button
-        item {
+        item(key = "custom_types_header", contentType = "section_header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1040,7 +1369,7 @@ fun SettingsScreen(
         }
 
         if (customTypes.isEmpty()) {
-            item {
+            item(key = "custom_types_empty", contentType = "empty_state") {
                 EmptyStateCard(
                     icon = Icons.Rounded.Tune,
                     title = s.noCustomTypesTitle,
@@ -1048,7 +1377,11 @@ fun SettingsScreen(
                 )
             }
         } else {
-            items(customTypes, key = { it.id }) { customType ->
+            items(
+                items = customTypes,
+                key = { it.id },
+                contentType = { "custom_type_card" }
+            ) { customType ->
                 val options = customType.sanitizedOptions()
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1168,6 +1501,56 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deleteConfirmTypeId = null }) {
+                    Text(s.cancel)
+                }
+            }
+        )
+    }
+
+    if (showRestoreDriveConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRestoreDriveConfirm = false },
+            title = { Text(s.driveConfirmRestoreTitle) },
+            text = { Text(s.driveConfirmRestoreBody) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRestoreDriveConfirm = false
+                        onRequestDriveAction(DrivePendingAction.RESTORE) { req ->
+                            driveAuthLauncher.launch(req)
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_confirm_drive_restore_btn")
+                ) {
+                    Text(s.driveRestoreNowBtn)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRestoreDriveConfirm = false }) {
+                    Text(s.cancel)
+                }
+            }
+        )
+    }
+
+    pendingRestoreUri?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { pendingRestoreUri = null },
+            title = { Text(s.driveConfirmRestoreTitle) },
+            text = { Text(s.driveConfirmRestoreBody) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingRestoreUri = null
+                        onImportBackupFile(uri)
+                    },
+                    modifier = Modifier.testTag("settings_confirm_file_restore_btn")
+                ) {
+                    Text(s.driveImportJsonBtn)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRestoreUri = null }) {
                     Text(s.cancel)
                 }
             }

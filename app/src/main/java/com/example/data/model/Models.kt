@@ -1,5 +1,7 @@
 package com.example.data.model
 
+import androidx.compose.runtime.Immutable
+
 enum class QuestionType(val shortCode: String) {
     SINGLE_CHOICE("MC"),
     MULTI_CHOICE_3("M3"),
@@ -21,6 +23,7 @@ enum class QuestionType(val shortCode: String) {
 
 const val CUSTOM_QUESTION_TYPE_PREFIX = "CUSTOM:"
 
+@Immutable
 data class CustomQuestionType(
     val id: String = "",
     val name: String = "",
@@ -38,6 +41,7 @@ data class CustomQuestionType(
     }
 }
 
+@Immutable
 data class ResolvedQuestionFormat(
     val rawKey: String,
     val baseType: QuestionType?,
@@ -48,6 +52,7 @@ data class ResolvedQuestionFormat(
     val isTextAnswer: Boolean
 )
 
+@Immutable
 data class ExamQuestionContent(
     val prompt: String = "",
     val optionTexts: Map<String, String> = emptyMap()
@@ -172,6 +177,7 @@ enum class ScoringMode(val label: String, val description: String) {
     }
 }
 
+@Immutable
 data class OmrFieldConfig(
     val showTitle: Boolean = true,
     val showSchoolName: Boolean = true,
@@ -200,6 +206,7 @@ data class OmrFieldConfig(
     }
 }
 
+@Immutable
 data class ExamLayoutTemplate(
     val id: String = "",
     val name: String = "",
@@ -214,6 +221,7 @@ data class ExamLayoutTemplate(
     fun omrPlacementEnum(): OmrBoxPlacement = OmrBoxPlacement.fromRaw(omrPlacement)
 }
 
+@Immutable
 data class QuizTemplate(
     val id: String = "",
     val title: String = "",
@@ -247,6 +255,23 @@ data class QuizTemplate(
     val updatedAtMillis: Long = System.currentTimeMillis()
 ) {
     fun scoringModeEnum(): ScoringMode = ScoringMode.fromRaw(scoringMode)
+
+    /**
+     * Questions that can't be graded yet: a choice question with no correct answer, or a text
+     * question with no accepted text. Scanning is blocked until these are set, so a forgotten
+     * question is never silently graded against a default.
+     */
+    fun unkeyedQuestions(): List<Int> {
+        val qCount = questionCount.toInt().coerceIn(1, 60)
+        return (1..qCount).filter { q ->
+            val key = q.toString()
+            if (resolveQuestionFormat(q).isTextAnswer) {
+                textAnswerKeys[key].isNullOrBlank()
+            } else {
+                answerKey[key].orEmpty().none { it.isNotBlank() }
+            }
+        }
+    }
 
     fun omrPlacementEnum(): OmrBoxPlacement = OmrBoxPlacement.fromRaw(omrPlacement)
 
@@ -451,6 +476,10 @@ data class QuizTemplate(
             return result
         }
 
+        /**
+         * Keeps only valid options for each question. A question with no valid answer stays
+         * empty (unset) rather than defaulting to the first option; see [unkeyedQuestions].
+         */
         fun sanitizeAnswerKey(
             raw: Map<String, List<String>>,
             questionCount: Int,
@@ -473,7 +502,7 @@ data class QuizTemplate(
                         .distinct()
                         .sorted()
                     val finalList = if (def?.allowMultiple == false) cleaned.take(1) else cleaned
-                    result[key] = finalList.ifEmpty { listOf(opts.first()) }
+                    result[key] = finalList
                     continue
                 }
 
@@ -487,7 +516,7 @@ data class QuizTemplate(
                             .filter { it == "Y" || it == "N" }
                             .distinct()
                             .take(1)
-                        result[key] = cleaned.ifEmpty { listOf("Y") }
+                        result[key] = cleaned
                     }
                     QuestionType.SINGLE_CHOICE -> {
                         val cleaned = raw[key]
@@ -497,7 +526,7 @@ data class QuizTemplate(
                             .distinct()
                             .sorted()
                             .take(1)
-                        result[key] = cleaned.ifEmpty { listOf(validOptions.first()) }
+                        result[key] = cleaned
                     }
                     QuestionType.MULTI_CHOICE_3 -> {
                         val opts3 = listOf("A", "B", "C")
@@ -507,7 +536,7 @@ data class QuizTemplate(
                             .filter { it in opts3 }
                             .distinct()
                             .sorted()
-                        result[key] = cleaned.ifEmpty { listOf("A") }
+                        result[key] = cleaned
                     }
                     QuestionType.MULTI_CHOICE -> {
                         val opts4 = listOf("A", "B", "C", "D")
@@ -517,7 +546,7 @@ data class QuizTemplate(
                             .filter { it in opts4 }
                             .distinct()
                             .sorted()
-                        result[key] = cleaned.ifEmpty { listOf("A") }
+                        result[key] = cleaned
                     }
                 }
             }
@@ -580,6 +609,7 @@ data class QuizTemplate(
     }
 }
 
+@Immutable
 data class SchoolClass(
     val id: String = "",
     val name: String = "",
@@ -590,6 +620,7 @@ data class SchoolClass(
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
+@Immutable
 data class RosterStudent(
     val id: String = "",
     val classId: String = "",
@@ -601,6 +632,7 @@ data class RosterStudent(
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
+@Immutable
 data class ScanResult(
     val id: String = "",
     val quizId: String = "",
@@ -627,11 +659,13 @@ data class ScanResult(
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
+@Immutable
 data class ScoreBucket(
     val label: String,
     val count: Int
 )
 
+@Immutable
 data class QuestionAnalytics(
     val questionNumber: Int,
     val questionType: QuestionType = QuestionType.MULTI_CHOICE,
@@ -643,6 +677,7 @@ data class QuestionAnalytics(
     val topDistractor: String?
 )
 
+@Immutable
 data class QuizAnalytics(
     val totalStudents: Int,
     val meanPercentage: Double,
@@ -654,4 +689,37 @@ data class QuizAnalytics(
     val buckets: List<ScoreBucket>,
     val questionStats: List<QuestionAnalytics>,
     val hardestQuestions: List<QuestionAnalytics>
+)
+
+enum class ExamHistoryEventType {
+    CREATED,
+    UPDATED,
+    SINGLE_SCAN,
+    BATCH_SCAN,
+    EXPORT_DOCX,
+    EXPORT_PDF,
+    EXPORT_OMR,
+    VERSIONS_GENERATED;
+
+    companion object {
+        fun fromRaw(raw: String?): ExamHistoryEventType =
+            entries.firstOrNull { it.name == raw } ?: CREATED
+    }
+}
+
+@Immutable
+data class ExamHistoryEntry(
+    val id: String = "",
+    val quizId: String = "",
+    val quizTitle: String = "",
+    val templateCode: String = "",
+    val subject: String = "",
+    val schoolName: String = "",
+    val eventType: ExamHistoryEventType = ExamHistoryEventType.CREATED,
+    val className: String = "",
+    val sheetsProcessed: Int = 0,
+    val meanPercentage: Double? = null,
+    val passRate: Double? = null,
+    val details: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis()
 )

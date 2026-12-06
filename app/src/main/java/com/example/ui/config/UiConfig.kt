@@ -183,6 +183,13 @@ object UiConfig {
         val QueueTrayMaxHeight = 220.dp
     }
 
+    @Immutable
+    object History {
+        const val MaxHistoryQueryLimit = 300
+        val EventBadgeCorner = 8.dp
+        val KpiCardCorner = 16.dp
+    }
+
     val SpreadsheetMimeTypes = arrayOf(
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "application/vnd.ms-excel",

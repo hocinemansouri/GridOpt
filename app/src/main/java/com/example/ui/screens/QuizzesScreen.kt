@@ -41,8 +41,10 @@ import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DynamicFeed
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.QrCode2
@@ -99,6 +101,7 @@ import com.example.data.model.QuizTemplate
 import com.example.data.model.ScoringMode
 import com.example.i18n.LocalAppStrings
 import com.example.omr.TemplateExporter
+import com.example.share.ExamSharePlanner
 import com.example.ui.UiState
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ErrorBanner
@@ -120,6 +123,8 @@ fun QuizzesScreen(
     onConsumePendingPreview: () -> Unit = {},
     onSelectQuiz: (String) -> Unit,
     onNavigateToScan: (String) -> Unit,
+    onBatchScan: (QuizTemplate) -> Unit = {},
+    onOpenHistory: () -> Unit = {},
     onCreateQuiz: () -> Unit = {},
     onEditQuiz: (QuizTemplate) -> Unit = {},
     onEditTemplateLayout: (QuizTemplate) -> Unit = {},
@@ -132,6 +137,11 @@ fun QuizzesScreen(
     onExportExcelTemplate: (QuizTemplate, Boolean, Boolean) -> Unit = { _, _, _ -> },
     onCopyAiPrompt: (QuizTemplate, String?, String?) -> Unit = { _, _, _ -> },
     onImportExcelIntoQuiz: (Uri, QuizTemplate) -> Unit = { _, _ -> },
+    onShareExamFile: (List<QuizTemplate>) -> Unit = {},
+    onOpenSharedExamFile: (Uri) -> Unit = {},
+    onOpenSharedExamCode: (String) -> Boolean = { false },
+    examScanRequested: Boolean = false,
+    onExamScanRequestConsumed: () -> Unit = {},
     onGenerateShuffledVersions: (
         baseQuiz: QuizTemplate,
         versionCount: Int,
@@ -151,6 +161,16 @@ fun QuizzesScreen(
     var excelAiDialogQuizId by rememberSaveable { mutableStateOf<String?>(null) }
     var shuffleDialogQuizId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteConfirmQuizId by rememberSaveable { mutableStateOf<String?>(null) }
+    var shareSheetQuizId by rememberSaveable { mutableStateOf<String?>(null) }
+    var qrExamIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    var importMenuOpen by remember { mutableStateOf(false) }
+    var showExamScanner by rememberSaveable { mutableStateOf(false) }
+    val examFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        // Any file type: a received exam is recognised by its content, not its name or type.
+        if (uri != null) onOpenSharedExamFile(uri)
+    }
 
     val activeQuizzes = (quizzesState as? UiState.Success)?.data.orEmpty()
     val templatePreviewQuiz = templatePreviewQuizId?.let { id -> activeQuizzes.firstOrNull { it.id == id } }
@@ -158,6 +178,8 @@ fun QuizzesScreen(
     val excelAiDialogQuiz = excelAiDialogQuizId?.let { id -> activeQuizzes.firstOrNull { it.id == id } }
     val shuffleDialogQuiz = shuffleDialogQuizId?.let { id -> activeQuizzes.firstOrNull { it.id == id } }
     val deleteConfirmQuiz = deleteConfirmQuizId?.let { id -> activeQuizzes.firstOrNull { it.id == id } }
+    val shareSheetQuiz = shareSheetQuizId?.let { id -> activeQuizzes.firstOrNull { it.id == id } }
+    val qrExams = qrExamIds.mapNotNull { id -> activeQuizzes.firstOrNull { it.id == id } }
 
     LaunchedEffect(pendingPreviewQuizId, quizzesState) {
         val targetId = pendingPreviewQuizId ?: return@LaunchedEffect
@@ -165,6 +187,14 @@ fun QuizzesScreen(
         if (quiz != null) {
             examDocPreviewQuizId = quiz.id
             onConsumePendingPreview()
+        }
+    }
+
+    // "Scan the next version" after a scanned import (ruling R4).
+    LaunchedEffect(examScanRequested) {
+        if (examScanRequested) {
+            showExamScanner = true
+            onExamScanRequestConsumed()
         }
     }
 
@@ -193,16 +223,85 @@ fun QuizzesScreen(
                     verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.ListGap)
                 ) {
                     item(key = "quizzes_header", contentType = "header") {
-                        Column(modifier = Modifier.padding(bottom = UiConfig.Spacing.Xxs)) {
-                            Text(
-                                text = s.quizzesHeading,
-                                style = MaterialTheme.typography.headlineSmall
-                            )
-                            Text(
-                                text = s.quizzesSubtitle,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = UiConfig.Spacing.Xxs),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = s.quizzesHeading,
+                                    style = MaterialTheme.typography.headlineSmall
+                                )
+                                Text(
+                                    text = s.quizzesSubtitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            // Icon only: a second labelled button would squeeze the heading on a phone.
+                            Box {
+                                FilledTonalButton(
+                                    onClick = { importMenuOpen = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("quizzes_import_exam_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = s.importExamTitle,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = importMenuOpen,
+                                    onDismissRequest = { importMenuOpen = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(s.importFromFileBtn) },
+                                        leadingIcon = { Icon(Icons.Rounded.Description, contentDescription = null) },
+                                        onClick = {
+                                            importMenuOpen = false
+                                            examFileLauncher.launch(arrayOf("*/*"))
+                                        },
+                                        modifier = Modifier.testTag("import_exam_from_file_item")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(s.scanExamCodeBtn) },
+                                        leadingIcon = { Icon(Icons.Rounded.QrCode2, contentDescription = null) },
+                                        onClick = {
+                                            importMenuOpen = false
+                                            showExamScanner = true
+                                        },
+                                        modifier = Modifier.testTag("import_exam_scan_code_item")
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(UiConfig.Spacing.Sm))
+                            FilledTonalButton(
+                                onClick = onOpenHistory,
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("quizzes_open_history_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.History,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = s.navExamHistory,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
 
@@ -231,6 +330,22 @@ fun QuizzesScreen(
                             contentType = { "quiz_card" }
                         ) { quiz ->
                             val isSelected = selectedQuiz?.id == quiz.id
+                            val onSelectCb = remember(quiz.id) { { onSelectQuiz(quiz.id) } }
+                            val onScanCb = remember(quiz.id) {
+                                {
+                                    onSelectQuiz(quiz.id)
+                                    onNavigateToScan(quiz.id)
+                                }
+                            }
+                            val onBatchScanCb = remember(quiz) { { onBatchScan(quiz) } }
+                            val onPreviewTemplateCb = remember(quiz.id) { { templatePreviewQuizId = quiz.id } }
+                            val onPreviewExamDocCb = remember(quiz.id) { { examDocPreviewQuizId = quiz.id } }
+                            val onOpenExcelAiCb = remember(quiz.id) { { excelAiDialogQuizId = quiz.id } }
+                            val onOpenShuffleCb = remember(quiz.id) { { shuffleDialogQuizId = quiz.id } }
+                            val onEditLayoutCb = remember(quiz) { { onEditTemplateLayout(quiz) } }
+                            val onShareCb = remember(quiz.id) { { shareSheetQuizId = quiz.id } }
+                            val onEditCb = remember(quiz) { { onEditQuiz(quiz) } }
+                            val onDeleteCb = remember(quiz.id) { { deleteConfirmQuizId = quiz.id } }
                             QuizCard(
                                 quiz = quiz,
                                 isSelected = isSelected,
@@ -238,18 +353,17 @@ fun QuizzesScreen(
                                 defaultSubject = defaultSubject,
                                 defaultCurriculum = defaultCurriculum,
                                 defaultExamTime = defaultExamTime,
-                                onSelect = { onSelectQuiz(quiz.id) },
-                                onScan = {
-                                    onSelectQuiz(quiz.id)
-                                    onNavigateToScan(quiz.id)
-                                },
-                                onPreviewTemplate = { templatePreviewQuizId = quiz.id },
-                                onPreviewExamDoc = { examDocPreviewQuizId = quiz.id },
-                                onOpenExcelAi = { excelAiDialogQuizId = quiz.id },
-                                onOpenShuffle = { shuffleDialogQuizId = quiz.id },
-                                onEditTemplateLayout = { onEditTemplateLayout(quiz) },
-                                onEdit = { onEditQuiz(quiz) },
-                                onDelete = { deleteConfirmQuizId = quiz.id }
+                                onSelect = onSelectCb,
+                                onScan = onScanCb,
+                                onBatchScan = onBatchScanCb,
+                                onPreviewTemplate = onPreviewTemplateCb,
+                                onPreviewExamDoc = onPreviewExamDocCb,
+                                onOpenExcelAi = onOpenExcelAiCb,
+                                onOpenShuffle = onOpenShuffleCb,
+                                onEditTemplateLayout = onEditLayoutCb,
+                                onShare = onShareCb,
+                                onEdit = onEditCb,
+                                onDelete = onDeleteCb
                             )
                         }
                     }
@@ -329,6 +443,37 @@ fun QuizzesScreen(
         )
     }
 
+    shareSheetQuiz?.let { quiz ->
+        val versions = remember(quiz, activeQuizzes) { ExamSharePlanner.versionsFor(quiz, activeQuizzes) }
+        ShareExamSheet(
+            versions = versions,
+            onSendFile = { exams ->
+                shareSheetQuizId = null
+                onShareExamFile(exams)
+            },
+            onShowQr = { exams ->
+                shareSheetQuizId = null
+                qrExamIds = exams.map { it.id }
+            },
+            onDismiss = { shareSheetQuizId = null }
+        )
+    }
+
+    if (qrExams.isNotEmpty()) {
+        ExamQrDialog(
+            exams = qrExams,
+            onDismiss = { qrExamIds = emptyList() }
+        )
+    }
+
+    // The import confirmation itself is hosted by OptiGradeApp, so it shows on any screen (ruling R8).
+    if (showExamScanner) {
+        ExamCodeScannerDialog(
+            onCode = onOpenSharedExamCode,
+            onDismiss = { showExamScanner = false }
+        )
+    }
+
     shuffleDialogQuiz?.let { quiz ->
         ShuffleVersionsDialog(
             quiz = quiz,
@@ -387,11 +532,13 @@ private fun QuizCard(
     defaultExamTime: String,
     onSelect: () -> Unit,
     onScan: () -> Unit,
+    onBatchScan: () -> Unit,
     onPreviewTemplate: () -> Unit,
     onPreviewExamDoc: () -> Unit,
     onOpenExcelAi: () -> Unit,
     onOpenShuffle: () -> Unit,
     onEditTemplateLayout: () -> Unit,
+    onShare: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -517,6 +664,12 @@ private fun QuizCard(
                             tint = MaterialTheme.colorScheme.primary
                         )
                     }
+                    IconButton(
+                        onClick = onShare,
+                        modifier = Modifier.testTag("share_exam_btn_${quiz.templateCode}")
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = s.shareExamTitle)
+                    }
                     IconButton(onClick = onEdit) {
                         Icon(Icons.Rounded.Edit, contentDescription = s.editQuizTemplate)
                     }
@@ -609,16 +762,34 @@ private fun QuizCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FilledTonalButton(
+                    onClick = onBatchScan,
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("batch_scan_quiz_btn_${quiz.templateCode}"),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)
+                ) {
+                    Icon(Icons.Rounded.DynamicFeed, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = s.batchScanBtn,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                FilledTonalButton(
                     onClick = onOpenExcelAi,
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
                         .testTag("excel_ai_btn_${quiz.templateCode}"),
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)
                 ) {
-                    Icon(Icons.Rounded.TableView, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(6.dp))
+                    Icon(Icons.Rounded.TableView, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text(
                         text = s.excelAiBtn,
                         maxLines = 1,
@@ -633,10 +804,10 @@ private fun QuizCard(
                         .minimumInteractiveComponentSize()
                         .testTag("shuffle_versions_btn_${quiz.templateCode}"),
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)
                 ) {
-                    Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(6.dp))
+                    Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text(
                         text = s.shuffleVersionsBtn,
                         maxLines = 1,

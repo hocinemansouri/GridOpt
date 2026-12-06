@@ -130,10 +130,10 @@ fun ResultsScreen(
         is UiState.Success -> {
             val allResults = resultsState.data
             val filtered = remember(allResults, selectedQuiz, filterBySelectedQuiz, filterClassId, searchQuery) {
+                val q = searchQuery.trim().lowercase()
                 allResults.filter { res ->
                     val matchesQuiz = !filterBySelectedQuiz || selectedQuiz == null || res.quizId == selectedQuiz.id
                     val matchesClass = filterClassId.isBlank() || res.classId == filterClassId
-                    val q = searchQuery.trim().lowercase()
                     val matchesSearch = q.isEmpty() ||
                         res.studentName.lowercase().contains(q) ||
                         res.studentCode.lowercase().contains(q) ||
@@ -178,7 +178,7 @@ fun ResultsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                item {
+                                item(key = "all_classes", contentType = "class_filter_chip") {
                                     FilterChip(
                                         selected = filterClassId.isBlank(),
                                         onClick = { filterClassId = "" },
@@ -186,7 +186,11 @@ fun ResultsScreen(
                                         modifier = Modifier.testTag("results_filter_all_classes")
                                     )
                                 }
-                                items(classes, key = { it.id }) { cls ->
+                                items(
+                                    items = classes,
+                                    key = { it.id },
+                                    contentType = { "class_filter_chip" }
+                                ) { cls ->
                                     FilterChip(
                                         selected = filterClassId == cls.id,
                                         onClick = { filterClassId = cls.id },
@@ -228,10 +232,12 @@ fun ResultsScreen(
                         key = { it.id },
                         contentType = { "result_row" }
                     ) { res ->
+                        val onClickCb = remember(res.id) { { inspectingResultId = res.id } }
+                        val onDeleteCb = remember(res.id) { { deletingResultId = res.id } }
                         ResultRowCard(
                             result = res,
-                            onClick = { inspectingResultId = res.id },
-                            onDelete = { deletingResultId = res.id }
+                            onClick = onClickCb,
+                            onDelete = onDeleteCb
                         )
                     }
                 }

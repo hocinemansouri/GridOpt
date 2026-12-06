@@ -171,7 +171,7 @@ fun QuizEditorScreen(
     var answerKey by rememberSaveable(initialKey, stateSaver = UiStateSavers.AnswerKeyMapSaver) {
         mutableStateOf(
             initial?.answerKey?.mapValues { it.value.toList() }
-                ?: (1..UiConfig.ExamBounds.MaxQuestions).associate { it.toString() to listOf("A") }
+                ?: emptyMap() // New questions start unset so a forgotten one is caught before scanning.
         )
     }
     var questionTypes by rememberSaveable(initialKey, stateSaver = UiStateSavers.StringMapSaver) {
@@ -306,7 +306,7 @@ fun QuizEditorScreen(
             } else {
                 val cur = get(k).orEmpty().filter { it in opts }
                 val adjusted = if (!allowMult) cur.take(1) else cur
-                put(k, adjusted.ifEmpty { listOf(opts.first()) })
+                put(k, adjusted)
             }
         }
     }
@@ -327,7 +327,7 @@ fun QuizEditorScreen(
             } else {
                 val cur = nextKey[k].orEmpty().filter { it in opts }
                 val adjusted = if (!allowMult) cur.take(1) else cur
-                nextKey[k] = adjusted.ifEmpty { listOf(opts.first()) }
+                nextKey[k] = adjusted
             }
         }
         questionTypes = nextTypes
@@ -1245,7 +1245,7 @@ fun QuizEditorScreen(
                                             )
                                             val selectedVal = answerKey[keyStr]
                                                 .orEmpty()
-                                                .firstOrNull { it == "Y" || it == "N" } ?: "Y"
+                                                .firstOrNull { it == "Y" || it == "N" }
                                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                                 BubbleToggleChip(
                                                     letter = "Y",
@@ -1280,7 +1280,6 @@ fun QuizEditorScreen(
                                             val selectedSet = answerKey[keyStr]
                                                 .orEmpty()
                                                 .filter { it in qOptions }
-                                                .ifEmpty { listOf(qOptions.first()) }
                                                 .toSet()
 
                                             qOptions.forEach { letter ->
@@ -1581,7 +1580,7 @@ private fun QuickQuestionRow(
 
             when {
                 customDef == null && baseType == QuestionType.YES_NO -> {
-                    val selectedVal = selectedAnswers.firstOrNull { it == "Y" || it == "N" } ?: "Y"
+                    val selectedVal = selectedAnswers.firstOrNull { it == "Y" || it == "N" }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         BubbleToggleChip(
                             letter = "Y",
@@ -1603,7 +1602,7 @@ private fun QuickQuestionRow(
                     Spacer(Modifier.width(1.dp))
                 }
                 !allowMult -> {
-                    val selectedSingle = selectedAnswers.firstOrNull { it in qOptions } ?: qOptions.first()
+                    val selectedSingle = selectedAnswers.firstOrNull { it in qOptions }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -1620,7 +1619,6 @@ private fun QuickQuestionRow(
                 else -> {
                     val selectedSet = selectedAnswers
                         .filter { it in qOptions }
-                        .ifEmpty { listOf(qOptions.first()) }
                         .toSet()
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),

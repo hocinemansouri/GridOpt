@@ -13,9 +13,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ScanResultEntity::class,
         CustomQuestionTypeEntity::class,
         SchoolClassEntity::class,
-        RosterStudentEntity::class
+        RosterStudentEntity::class,
+        ExamHistoryEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class OptiGradeDatabase : RoomDatabase() {
@@ -99,6 +100,22 @@ abstract class OptiGradeDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `exam_history` (" +
+                        "`id` TEXT NOT NULL, `quizId` TEXT NOT NULL, `quizTitle` TEXT NOT NULL, " +
+                        "`templateCode` TEXT NOT NULL, `subject` TEXT NOT NULL DEFAULT '', " +
+                        "`schoolName` TEXT NOT NULL DEFAULT '', `eventType` TEXT NOT NULL, " +
+                        "`className` TEXT NOT NULL DEFAULT '', `sheetsProcessed` INTEGER NOT NULL DEFAULT 0, " +
+                        "`meanPercentage` REAL, `passRate` REAL, `details` TEXT NOT NULL DEFAULT '', " +
+                        "`createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_exam_history_quizId` ON `exam_history` (`quizId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_exam_history_createdAt` ON `exam_history` (`createdAt`)")
+            }
+        }
+
         fun getInstance(context: Context): OptiGradeDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -114,7 +131,8 @@ abstract class OptiGradeDatabase : RoomDatabase() {
                         MIGRATION_5_6,
                         MIGRATION_6_7,
                         MIGRATION_7_8,
-                        MIGRATION_8_9
+                        MIGRATION_8_9,
+                        MIGRATION_9_10
                     )
                     .build()
                     .also { INSTANCE = it }

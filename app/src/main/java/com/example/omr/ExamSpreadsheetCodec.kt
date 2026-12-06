@@ -7,13 +7,11 @@ import com.example.data.model.QuestionType
 import com.example.data.model.QuizTemplate
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.StringReader
 import java.nio.charset.Charset
 import java.util.Locale
 import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlin.math.max
 
@@ -379,7 +377,7 @@ object ExamSpreadsheetCodec {
                 nextTypes[qNum.toString()] = resolvedTypeRaw
                 val mappedAns = parseChoiceAnswerTokens(rawAnswer, opts, optValues)
                 val finalAns = if (customDef?.allowMultiple == false) mappedAns.take(1) else mappedAns
-                nextKey[qNum.toString()] = finalAns.ifEmpty { listOf(opts.first()) }
+                nextKey[qNum.toString()] = finalAns
                 if (finalAns.size > 1) multiAnswerCount++
                 val cleanOpts = buildOptionTextMap(opts, optValues)
                 if (promptText.isNotBlank() || cleanOpts.isNotEmpty()) {
@@ -412,7 +410,7 @@ object ExamSpreadsheetCodec {
                         nextTypes[qNum.toString()] = "$CUSTOM_QUESTION_TYPE_PREFIX${custom6.id}"
                         val opts = custom6.sanitizedOptions()
                         val parsedAns = parseChoiceAnswerTokens(rawAnswer, opts, optValues)
-                        nextKey[qNum.toString()] = parsedAns.ifEmpty { listOf("A") }
+                        nextKey[qNum.toString()] = parsedAns
                         if (parsedAns.size > 1) multiAnswerCount++
                         val cleanOpts = buildOptionTextMap(opts, optValues)
                         if (promptText.isNotBlank() || cleanOpts.isNotEmpty()) {
@@ -443,7 +441,10 @@ object ExamSpreadsheetCodec {
                     QuestionType.YES_NO -> {
                         nextTypes[qNum.toString()] = QuestionType.YES_NO.name
                         val yn = parseYesNoAnswer(rawAnswer)
-                        nextKey[qNum.toString()] = listOf(yn)
+                        if (yn == null && rawAnswer.isNotBlank()) {
+                            warnings.add("Q$qNum: unrecognized answer '$rawAnswer', left unset")
+                        }
+                        nextKey[qNum.toString()] = listOfNotNull(yn)
                         if (promptText.isNotBlank()) {
                             nextContents[qNum.toString()] = ExamQuestionContent(prompt = promptText.take(600))
                             writtenPromptCount++
@@ -454,9 +455,9 @@ object ExamSpreadsheetCodec {
                         nextTypes[qNum.toString()] = QuestionType.MULTI_CHOICE_3.name
                         val parsedAns = parseChoiceAnswerTokens(rawAnswer, opts3, optValues)
                         if (parsedAns.isEmpty() && rawAnswer.isNotBlank()) {
-                            warnings.add("Q$qNum: unrecognized answer '$rawAnswer', defaulted to A")
+                            warnings.add("Q$qNum: unrecognized answer '$rawAnswer', left unset")
                         }
-                        nextKey[qNum.toString()] = parsedAns.ifEmpty { listOf("A") }
+                        nextKey[qNum.toString()] = parsedAns
                         if (parsedAns.size > 1) multiAnswerCount++
                         val cleanOpts = buildOptionTextMap(opts3, optValues)
                         if (promptText.isNotBlank() || cleanOpts.isNotEmpty()) {
@@ -472,9 +473,9 @@ object ExamSpreadsheetCodec {
                         nextTypes[qNum.toString()] = QuestionType.MULTI_CHOICE.name
                         val parsedAns = parseChoiceAnswerTokens(rawAnswer, opts4, optValues)
                         if (parsedAns.isEmpty() && rawAnswer.isNotBlank()) {
-                            warnings.add("Q$qNum: unrecognized answer '$rawAnswer', defaulted to A")
+                            warnings.add("Q$qNum: unrecognized answer '$rawAnswer', left unset")
                         }
-                        nextKey[qNum.toString()] = parsedAns.ifEmpty { listOf("A") }
+                        nextKey[qNum.toString()] = parsedAns
                         if (parsedAns.size > 1) multiAnswerCount++
                         val cleanOpts = buildOptionTextMap(opts4, optValues)
                         if (promptText.isNotBlank() || cleanOpts.isNotEmpty()) {
@@ -498,10 +499,10 @@ object ExamSpreadsheetCodec {
                             multiAnswerCount++
                         } else {
                             nextTypes[qNum.toString()] = QuestionType.SINGLE_CHOICE.name
-                            nextKey[qNum.toString()] = parsedAns.take(1).ifEmpty { listOf("A") }
+                            nextKey[qNum.toString()] = parsedAns.take(1)
                         }
                         if (parsedAns.isEmpty() && rawAnswer.isNotBlank()) {
-                            warnings.add("Q$qNum: unrecognized answer '$rawAnswer', defaulted to A")
+                            warnings.add("Q$qNum: unrecognized answer '$rawAnswer', left unset")
                         }
                         val cleanOpts = buildOptionTextMap(opts, optValues)
                         if (promptText.isNotBlank() || cleanOpts.isNotEmpty()) {
@@ -527,7 +528,7 @@ object ExamSpreadsheetCodec {
             val k = q.toString()
             if (!nextTypes.containsKey(k)) {
                 nextTypes[k] = currentQuiz.questionTypes[k] ?: QuestionType.MULTI_CHOICE.name
-                nextKey[k] = currentQuiz.answerKey[k] ?: listOf("A")
+                nextKey[k] = currentQuiz.answerKey[k].orEmpty()
             }
         }
 
@@ -638,11 +639,13 @@ object ExamSpreadsheetCodec {
         return QuestionType.SINGLE_CHOICE.name
     }
 
-    private fun parseYesNoAnswer(raw: String): String {
+    /** "Y", "N", or null when the cell is blank or not a recognizable yes/no (left unset). */
+    private fun parseYesNoAnswer(raw: String): String? {
         val norm = raw.trim().lowercase(Locale.US)
-        return when {
-            norm in setOf("n", "no", "false", "f", "0", "لا", "خطأ", "b") -> "N"
-            else -> "Y"
+        return when (norm) {
+            in setOf("n", "no", "false", "f", "0", "لا", "خطأ", "خطا", "b") -> "N"
+            in setOf("y", "yes", "true", "t", "1", "نعم", "صح", "صحيح", "a") -> "Y"
+            else -> null
         }
     }
 
@@ -921,17 +924,10 @@ object ExamSpreadsheetCodec {
     // -------------------------------------------------------------------------
 
     internal fun readXlsxSheets(bytes: ByteArray): List<Pair<String, List<List<String>>>> {
-        val entries = linkedMapOf<String, ByteArray>()
-        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
-            var entry = zis.nextEntry
-            while (entry != null) {
-                if (!entry.isDirectory) {
-                    val key = entry.name.trimStart('/').lowercase(Locale.US)
-                    entries[key] = zis.readBytes()
-                }
-                zis.closeEntry()
-                entry = zis.nextEntry
-            }
+        // Only the XML parts are needed; images and other media are skipped. Size limits stop
+        // a small "zip bomb" upload from expanding until the app runs out of memory.
+        val entries = BoundedZipReader.readEntries(bytes) { key ->
+            key.endsWith(".xml") || key.endsWith(".rels")
         }
 
         val sharedStrings = entries["xl/sharedstrings.xml"]

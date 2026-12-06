@@ -1,6 +1,7 @@
 package com.example.server
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import com.example.analytics.AnalyticsCalculator
 import com.example.data.local.JsonMapCodec
 import com.example.data.local.LocalOptiGradeRepository
@@ -48,7 +49,9 @@ import java.net.SocketException
 import java.net.URLDecoder
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Semaphore
 
+@Immutable
 data class HostInterfaceInfo(
     val interfaceName: String,
     val ipAddress: String,
@@ -56,6 +59,7 @@ data class HostInterfaceInfo(
     val displayLabel: String
 )
 
+@Immutable
 data class ServerRequestLog(
     val timestampMillis: Long,
     val method: String,
@@ -64,12 +68,18 @@ data class ServerRequestLog(
     val clientIp: String
 )
 
+@Immutable
 data class HostServerState(
     val isRunning: Boolean = false,
     val port: Int = 8080,
     val boundPort: Int = 8080,
-    val pinEnabled: Boolean = false,
-    val pinCode: String = "2026",
+    /** On by default: the portal binds to every network interface and exposes student grades. */
+    val pinEnabled: Boolean = true,
+    /**
+     * The server starts with a random 6-digit PIN (see [MobileHostServer]); the teacher can set 4-8 digits.
+     * Empty here so default instances are stable; an empty PIN never matches.
+     */
+    val pinCode: String = "",
     val interfaces: List<HostInterfaceInfo> = emptyList(),
     val requestsServed: Int = 0,
     val recentLogs: List<ServerRequestLog> = emptyList(),
@@ -82,9 +92,15 @@ class MobileHostServer(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(
-        HostServerState(interfaces = discoverHostIpAddresses())
+        HostServerState(
+            pinCode = HostSecurity.generateDefaultPin(),
+            interfaces = discoverHostIpAddresses()
+        )
     )
     val state: StateFlow<HostServerState> = _state.asStateFlow()
+
+    /** Host/Origin checks and per-device wrong-PIN lockout. Kept across restarts so stopping doesn't reset it. */
+    private val accessGuard = HostAccessGuard()
 
     @Volatile
     private var serverSocket: ServerSocket? = null
@@ -114,11 +130,11 @@ class MobileHostServer(
     @Synchronized
     fun start(
         port: Int = 8080,
-        pinEnabled: Boolean = false,
-        pinCode: String = "2026"
+        pinEnabled: Boolean = _state.value.pinEnabled,
+        pinCode: String = _state.value.pinCode
     ): Result<Int> {
         val validPort = if (port == 0) 0 else port.coerceIn(1024, 65535)
-        val cleanPin = pinCode.filter { it.isDigit() }.take(8).ifBlank { "2026" }
+        val cleanPin = HostSecurity.normalizePin(pinCode, current = _state.value.pinCode)
 
         stopInternal(clearError = true)
 
@@ -143,11 +159,21 @@ class MobileHostServer(
             }
 
             acceptJob = scope.launch {
+                // Each connection blocks a shared IO thread while it is read, so cap how many run at once.
+                val clientSlots = Semaphore(MAX_CONCURRENT_CLIENTS)
                 while (isActive && !socket.isClosed) {
                     try {
                         val client = socket.accept()
+                        if (!clientSlots.tryAcquire()) {
+                            runCatching { client.close() }
+                            continue
+                        }
                         launch {
-                            handleClient(client)
+                            try {
+                                handleClient(client)
+                            } finally {
+                                clientSlots.release()
+                            }
                         }
                     } catch (_: SocketException) {
                         break
@@ -175,9 +201,11 @@ class MobileHostServer(
         stopInternal(clearError = true)
     }
 
+    /** A PIN with fewer than 4 digits is ignored and the current PIN stays active. */
     fun updatePinConfig(pinEnabled: Boolean, pinCode: String) {
-        val cleanPin = pinCode.filter { it.isDigit() }.take(8).ifBlank { "2026" }
-        _state.update { it.copy(pinEnabled = pinEnabled, pinCode = cleanPin) }
+        _state.update {
+            it.copy(pinEnabled = pinEnabled, pinCode = HostSecurity.normalizePin(pinCode, current = it.pinCode))
+        }
     }
 
     private fun stopInternal(clearError: Boolean) {
@@ -194,70 +222,95 @@ class MobileHostServer(
     }
 
     private suspend fun handleClient(socket: Socket) {
-        socket.use { client ->
-            client.soTimeout = 10_000
-            val clientIp = client.inetAddress?.hostAddress ?: "unknown"
-            val input = BufferedInputStream(client.getInputStream())
-            val output = client.getOutputStream()
-
-            val request = parseHttpRequest(input) ?: return
-            val currentState = _state.value
-
-            val pinAccepted = isPinAuthorized(request, currentState)
-            val setPinCookie: String? = request.queryParams["pin"]
-                ?.takeIf { currentState.pinEnabled && it == currentState.pinCode }
-
-            val response = if (!pinAccepted) {
-                if (request.path == "/" || request.path == "/index.html") {
-                    HttpResponse(
-                        statusCode = 401,
-                        statusText = "Unauthorized",
-                        contentType = "text/html; charset=utf-8",
-                        body = HostPortalHtml.renderPinPromptHtml(wrongPin = request.queryParams.containsKey("pin")).toByteArray(Charsets.UTF_8)
-                    )
-                } else {
-                    jsonResponse(401, "Unauthorized", """{"error":"PIN required"}""")
-                }
-            } else {
-                try {
-                    routeRequest(request, setPinCookie)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (e: Exception) {
-                    jsonResponse(
-                        500,
-                        "Internal Server Error",
-                        JSONObject().put("error", e.localizedMessage ?: "Internal server error").toString()
-                    )
-                }
-            }
-
-            writeHttpResponse(output, response)
-            recordLog(
-                ServerRequestLog(
-                    timestampMillis = System.currentTimeMillis(),
-                    method = request.method,
-                    path = request.path,
-                    statusCode = response.statusCode,
-                    clientIp = clientIp
-                )
-            )
+        try {
+            socket.use { client -> serveClient(client) }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            // A read timeout, a dropped connection or a malformed request ends this connection only.
+            // Letting it escape would cancel the accept loop and crash the app.
         }
     }
 
-    private fun isPinAuthorized(request: HttpRequest, state: HostServerState): Boolean {
-        if (!state.pinEnabled) return true
-        if (request.path == "/api/health") return true
-        val expected = state.pinCode
-        if (request.queryParams["pin"] == expected) return true
-        if (request.headers["x-optigrade-pin"] == expected) return true
-        val cookieHeader = request.headers["cookie"].orEmpty()
-        val cookiePin = cookieHeader.split(";")
-            .map { it.trim() }
-            .firstOrNull { it.startsWith("optigrade_pin=") }
-            ?.substringAfter("optigrade_pin=")
-        return cookiePin == expected
+    private suspend fun serveClient(client: Socket) {
+        client.soTimeout = 10_000
+        val clientIp = client.inetAddress?.hostAddress ?: "unknown"
+        val input = BufferedInputStream(client.getInputStream())
+        val output = client.getOutputStream()
+
+        val request = parseHttpRequest(input) ?: return
+        val currentState = _state.value
+        val decision = accessGuard.check(
+            method = request.method,
+            path = request.path,
+            headers = request.headers,
+            queryParams = request.queryParams,
+            clientKey = clientIp,
+            pinEnabled = currentState.pinEnabled,
+            pinCode = currentState.pinCode
+        )
+
+        val response = when (decision) {
+            is AccessDecision.Allowed -> try {
+                routeRequest(request, decision.setPinCookie)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                jsonResponse(
+                    500,
+                    "Internal Server Error",
+                    JSONObject().put("error", e.localizedMessage ?: "Internal server error").toString()
+                )
+            }
+            AccessDecision.ForbiddenHost ->
+                jsonResponse(403, "Forbidden", """{"error":"Open the portal using the IP address shown in the app"}""")
+            AccessDecision.ForbiddenOrigin ->
+                jsonResponse(403, "Forbidden", """{"error":"Request from another website blocked"}""")
+            is AccessDecision.PinRequired -> if (isPortalPage(request.path)) {
+                htmlResponse(401, "Unauthorized", HostPortalHtml.renderPinPromptHtml(wrongPin = decision.wrongPin))
+            } else {
+                jsonResponse(401, "Unauthorized", """{"error":"PIN required"}""")
+            }
+            is AccessDecision.LockedOut -> {
+                val seconds = decision.retryAfterSeconds
+                val base = if (isPortalPage(request.path)) {
+                    htmlResponse(
+                        429,
+                        "Too Many Requests",
+                        HostPortalHtml.renderPinPromptHtml(wrongPin = false, lockedOutSeconds = seconds)
+                    )
+                } else {
+                    jsonResponse(
+                        429,
+                        "Too Many Requests",
+                        """{"error":"Too many wrong PIN attempts","retryAfterSeconds":$seconds}"""
+                    )
+                }
+                base.copy(extraHeaders = base.extraHeaders + ("Retry-After" to seconds.toString()))
+            }
+        }
+
+        writeHttpResponse(output, response)
+        recordLog(
+            ServerRequestLog(
+                timestampMillis = System.currentTimeMillis(),
+                method = request.method,
+                path = request.path,
+                statusCode = response.statusCode,
+                clientIp = clientIp
+            )
+        )
     }
+
+    private fun isPortalPage(path: String): Boolean = path == "/" || path == "/index.html"
+
+    private fun htmlResponse(statusCode: Int, statusText: String, html: String): HttpResponse =
+        HttpResponse(
+            statusCode = statusCode,
+            statusText = statusText,
+            contentType = "text/html; charset=utf-8",
+            body = html.toByteArray(Charsets.UTF_8)
+        )
 
     private suspend fun routeRequest(request: HttpRequest, setCookiePin: String?): HttpResponse {
         val path = request.path
@@ -367,7 +420,9 @@ class MobileHostServer(
             }
         }
         return if (setCookiePin != null) {
-            resp.copy(extraHeaders = resp.extraHeaders + ("Set-Cookie" to "optigrade_pin=$setCookiePin; Path=/; SameSite=Lax"))
+            // HttpOnly: page scripts never need the PIN, so an injected script can't read it either.
+            val cookie = "${HostAccessGuard.PIN_COOKIE}=$setCookiePin; Path=/; HttpOnly; SameSite=Lax"
+            resp.copy(extraHeaders = resp.extraHeaders + ("Set-Cookie" to cookie))
         } else {
             resp
         }
@@ -953,7 +1008,7 @@ class MobileHostServer(
                     contentType = "image/png",
                     body = bytes,
                     extraHeaders = mapOf(
-                        "Content-Disposition" to "attachment; filename=\"${slug}_${quiz.templateCode}_sheet.png\""
+                        "Content-Disposition" to HostSecurity.attachmentDisposition("${slug}_${quiz.templateCode}_sheet.png")
                     )
                 )
             }
@@ -972,7 +1027,7 @@ class MobileHostServer(
                     contentType = "application/pdf",
                     body = bytes,
                     extraHeaders = mapOf(
-                        "Content-Disposition" to "attachment; filename=\"${slug}_${quiz.templateCode}_sheet.pdf\""
+                        "Content-Disposition" to HostSecurity.attachmentDisposition("${slug}_${quiz.templateCode}_sheet.pdf")
                     )
                 )
             }
@@ -996,7 +1051,7 @@ class MobileHostServer(
                     contentType = "application/pdf",
                     body = bytes,
                     extraHeaders = mapOf(
-                        "Content-Disposition" to "attachment; filename=\"${slug}_${quiz.templateCode}_exam_a4.pdf\""
+                        "Content-Disposition" to HostSecurity.attachmentDisposition("${slug}_${quiz.templateCode}_exam_a4.pdf")
                     )
                 )
             }
@@ -1020,7 +1075,7 @@ class MobileHostServer(
                     contentType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     body = bytes,
                     extraHeaders = mapOf(
-                        "Content-Disposition" to "attachment; filename=\"${slug}_${quiz.templateCode}_exam.docx\""
+                        "Content-Disposition" to HostSecurity.attachmentDisposition("${slug}_${quiz.templateCode}_exam.docx")
                     )
                 )
             }
@@ -1034,7 +1089,7 @@ class MobileHostServer(
                     contentType = "application/pdf",
                     body = bytes,
                     extraHeaders = mapOf(
-                        "Content-Disposition" to "attachment; filename=\"${slug}_analytics_report.pdf\""
+                        "Content-Disposition" to HostSecurity.attachmentDisposition("${slug}_analytics_report.pdf")
                     )
                 )
             }
@@ -1047,7 +1102,7 @@ class MobileHostServer(
                     contentType = "text/csv; charset=utf-8",
                     body = bytes,
                     extraHeaders = mapOf(
-                        "Content-Disposition" to "attachment; filename=\"${slug}_grades.csv\""
+                        "Content-Disposition" to HostSecurity.attachmentDisposition("${slug}_grades.csv")
                     )
                 )
             }
@@ -1059,7 +1114,7 @@ class MobileHostServer(
                     contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     body = bytes,
                     extraHeaders = mapOf(
-                        "Content-Disposition" to "attachment; filename=\"${slug}_${quiz.templateCode}_questions_template.xlsx\""
+                        "Content-Disposition" to HostSecurity.attachmentDisposition("${slug}_${quiz.templateCode}_questions_template.xlsx")
                     )
                 )
             }
@@ -1071,7 +1126,7 @@ class MobileHostServer(
                     contentType = "text/csv; charset=utf-8",
                     body = bytes,
                     extraHeaders = mapOf(
-                        "Content-Disposition" to "attachment; filename=\"${slug}_${quiz.templateCode}_questions_template.csv\""
+                        "Content-Disposition" to HostSecurity.attachmentDisposition("${slug}_${quiz.templateCode}_questions_template.csv")
                     )
                 )
             }
@@ -1206,7 +1261,7 @@ class MobileHostServer(
         headerBuilder.append("X-Content-Type-Options: nosniff\r\n")
         headerBuilder.append("Connection: close\r\n")
         for ((k, v) in response.extraHeaders) {
-            headerBuilder.append("$k: $v\r\n")
+            headerBuilder.append("${HostSecurity.sanitizeHeaderValue(k)}: ${HostSecurity.sanitizeHeaderValue(v)}\r\n")
         }
         headerBuilder.append("\r\n")
         output.write(headerBuilder.toString().toByteArray(Charsets.US_ASCII))
@@ -1285,7 +1340,10 @@ class MobileHostServer(
             val eq = pair.indexOf('=')
             val k = if (eq >= 0) pair.substring(0, eq) else pair
             val v = if (eq >= 0) pair.substring(eq + 1) else ""
-            result[URLDecoder.decode(k, "UTF-8")] = URLDecoder.decode(v, "UTF-8")
+            // Skip malformed pairs such as "%zz" instead of failing the whole request.
+            val key = runCatching { URLDecoder.decode(k, "UTF-8") }.getOrNull() ?: continue
+            val value = runCatching { URLDecoder.decode(v, "UTF-8") }.getOrNull() ?: continue
+            result[key] = value
         }
         return result
     }
@@ -1456,6 +1514,9 @@ class MobileHostServer(
     }
 
     companion object {
+        /** Further connections are closed straight away while this many are being served. */
+        private const val MAX_CONCURRENT_CLIENTS = 16
+
         fun discoverHostIpAddresses(): List<HostInterfaceInfo> {
             val found = mutableListOf<HostInterfaceInfo>()
             runCatching {

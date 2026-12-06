@@ -143,4 +143,57 @@ interface OptiGradeDao {
             refreshClassStudentCount(cid, now)
         }
     }
+
+    // Exam History
+    @Query("SELECT * FROM exam_history ORDER BY createdAt DESC LIMIT 300")
+    fun observeExamHistory(): Flow<List<ExamHistoryEntity>>
+
+    @Query("SELECT * FROM exam_history ORDER BY createdAt DESC LIMIT 300")
+    suspend fun getAllExamHistoryOnce(): List<ExamHistoryEntity>
+
+    @Upsert
+    suspend fun upsertExamHistory(entry: ExamHistoryEntity)
+
+    @Upsert
+    suspend fun upsertCustomQuestionTypes(entities: List<CustomQuestionTypeEntity>)
+
+    @Upsert
+    suspend fun upsertQuizzes(entities: List<QuizEntity>)
+
+    @Upsert
+    suspend fun upsertResults(entities: List<ScanResultEntity>)
+
+    @Upsert
+    suspend fun upsertExamHistoryList(entities: List<ExamHistoryEntity>)
+
+    @Query("UPDATE quizzes SET studentCount = (SELECT COUNT(*) FROM scan_results WHERE quizId = quizzes.id)")
+    suspend fun refreshAllQuizStudentCounts()
+
+    @Query("UPDATE school_classes SET studentCount = (SELECT COUNT(*) FROM roster_students WHERE classId = school_classes.id)")
+    suspend fun refreshAllClassStudentCounts()
+
+    @Transaction
+    suspend fun restoreBackupBundle(
+        customTypes: List<CustomQuestionTypeEntity>,
+        classes: List<SchoolClassEntity>,
+        students: List<RosterStudentEntity>,
+        quizzes: List<QuizEntity>,
+        results: List<ScanResultEntity>,
+        history: List<ExamHistoryEntity>
+    ) {
+        if (customTypes.isNotEmpty()) upsertCustomQuestionTypes(customTypes)
+        if (classes.isNotEmpty()) upsertClasses(classes)
+        if (students.isNotEmpty()) upsertStudents(students)
+        if (quizzes.isNotEmpty()) upsertQuizzes(quizzes)
+        if (results.isNotEmpty()) upsertResults(results)
+        if (history.isNotEmpty()) upsertExamHistoryList(history)
+        refreshAllClassStudentCounts()
+        refreshAllQuizStudentCounts()
+    }
+
+    @Query("DELETE FROM exam_history WHERE id = :entryId")
+    suspend fun deleteExamHistoryById(entryId: String)
+
+    @Query("DELETE FROM exam_history")
+    suspend fun clearAllExamHistory()
 }

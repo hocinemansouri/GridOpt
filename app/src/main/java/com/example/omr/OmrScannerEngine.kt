@@ -1,11 +1,14 @@
 package com.example.omr
 
 import android.graphics.Bitmap
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 enum class ScanStatus {
@@ -21,7 +24,24 @@ data class SheetCorners(
     val topRight: Point2f,
     val bottomLeft: Point2f,
     val bottomRight: Point2f
-)
+) {
+    /**
+     * How far the sheet moved since [previous]: the largest distance any marker moved.
+     * Markers are paired by position, not by name, because the scanner may name the same
+     * markers differently from one frame to the next when it decides which way up the sheet is.
+     */
+    fun largestMarkerShiftFrom(previous: SheetCorners): Float {
+        val now = arrayOf(topLeft, topRight, bottomRight, bottomLeft)
+        val before = arrayOf(previous.topLeft, previous.topRight, previous.bottomRight, previous.bottomLeft)
+        return (0 until 4).minOf { turn ->
+            (0 until 4).maxOf { i ->
+                val a = now[i]
+                val b = before[(i + turn) % 4]
+                hypot(a.x - b.x, a.y - b.y)
+            }
+        }
+    }
+}
 
 data class BubbleEvaluation(
     val target: BubbleTarget,
@@ -822,8 +842,119 @@ object OmrScannerEngine {
                 }
             }
         }
-        return bestMatch
+        return bestMatch?.let { orientToPrintedBubbles(it, lum, w, h, spec) }
     }
+
+    /**
+     * The four corner markers are identical, so the corners above are named by where they sit
+     * in the photo. A sheet photographed upside down (or sideways, when the frame is close to
+     * square) would then be read with every answer in the wrong place. This tries each turn of
+     * the corner names and keeps the one whose bubble positions land on printed bubble rings.
+     * It switches only when another turn fits clearly better, so an unclear photo is read as before.
+     */
+    private fun orientToPrintedBubbles(
+        match: QuadMatch,
+        lum: FloatArray,
+        w: Int,
+        h: Int,
+        spec: SheetSpec
+    ): QuadMatch {
+        val targets = OmrSheetGeometry.computeBubblePositions(spec)
+        if (targets.size < ORIENTATION_MIN_BUBBLES) return match
+        val c = match.corners
+        // Corners clockwise, starting from the one currently named top-left.
+        val clockwise = arrayOf(c.topLeft, c.topRight, c.bottomRight, c.bottomLeft)
+        val expectedAspect = spec.frameAspect.coerceIn(0.28f, 1.95f)
+        val currentFit = bubbleRingFit(match.homography, targets, lum, w, h)
+
+        var best: QuadMatch? = null
+        var bestFit = currentFit
+        for (turn in 1..3) {
+            val tl = clockwise[turn]
+            val tr = clockwise[(turn + 1) % 4]
+            val br = clockwise[(turn + 2) % 4]
+            val bl = clockwise[(turn + 3) % 4]
+            // A quarter turn swaps width and height, so it only fits a near-square frame.
+            val width = (dist(tl, tr) + dist(bl, br)) * 0.5f
+            val height = ((dist(tl, bl) + dist(tr, br)) * 0.5f).coerceAtLeast(1f)
+            val aspect = width / height
+            if (max(aspect / expectedAspect, expectedAspect / aspect) > 1.75f) continue
+            val homography = solveHomography(
+                src = arrayOf(Point2f(0f, 0f), Point2f(1f, 0f), Point2f(0f, 1f), Point2f(1f, 1f)),
+                dst = arrayOf(tl, tr, bl, br)
+            ) ?: continue
+            val fit = bubbleRingFit(homography, targets, lum, w, h)
+            if (fit > bestFit) {
+                bestFit = fit
+                best = QuadMatch(
+                    corners = SheetCorners(topLeft = tl, topRight = tr, bottomLeft = bl, bottomRight = br),
+                    homography = homography,
+                    quality = match.quality
+                )
+            }
+        }
+        val clearlyBetter = bestFit >= 0.25f &&
+            bestFit - currentFit >= 0.08f &&
+            bestFit >= currentFit * 1.25f
+        return if (best != null && clearlyBetter) best else match
+    }
+
+    /** Average share (0..1) of each bubble's edge that shows a dark printed ring. */
+    private fun bubbleRingFit(
+        homography: DoubleArray,
+        targets: List<BubbleTarget>,
+        lum: FloatArray,
+        w: Int,
+        h: Int
+    ): Float {
+        var sum = 0f
+        for (t in targets) {
+            val center = applyHomography(homography, t.u, t.v)
+            val rightEdge = applyHomography(homography, t.u + t.radiusU, t.v)
+            val bottomEdge = applyHomography(homography, t.u, t.v + t.radiusV)
+            val rx = hypot(rightEdge.x - center.x, rightEdge.y - center.y)
+            val ry = hypot(bottomEdge.x - center.x, bottomEdge.y - center.y)
+            val radiusPx = ((rx + ry) * 0.5f).coerceIn(3f, min(w, h) * 0.08f)
+            sum += ringCoverage(lum, w, h, center.x, center.y, radiusPx)
+        }
+        return sum / targets.size
+    }
+
+    /**
+     * Looks along 16 directions from the centre. A direction counts when something clearly
+     * darker than the surrounding paper sits near the bubble's edge (0.78r to 1.2r). A printed
+     * ring and a filled bubble both cover every direction; text or blank paper covers few.
+     */
+    private fun ringCoverage(lum: FloatArray, w: Int, h: Int, cx: Float, cy: Float, r: Float): Float {
+        val paperReach = r * 1.45f
+        if (cx - paperReach < 0f || cy - paperReach < 0f ||
+            cx + paperReach > w - 1 || cy + paperReach > h - 1
+        ) return 0f
+
+        val directions = 16
+        val paper = FloatArray(directions)
+        val darkest = FloatArray(directions)
+        for (i in 0 until directions) {
+            val angle = i * (2.0 * PI / directions)
+            val dx = cos(angle).toFloat()
+            val dy = sin(angle).toFloat()
+            paper[i] = lum[(cy + dy * paperReach).roundToInt() * w + (cx + dx * paperReach).roundToInt()]
+            var d = 255f
+            for (step in 0..6) {
+                val s = r * (0.78f + step * 0.07f)
+                val v = lum[(cy + dy * s).roundToInt() * w + (cx + dx * s).roundToInt()]
+                if (v < d) d = v
+            }
+            darkest[i] = d
+        }
+        paper.sort()
+        val paperLum = paper[(directions * 3) / 4]
+        val minDrop = max(18f, paperLum * 0.14f)
+        val covered = darkest.count { paperLum - it >= minDrop }
+        return covered.toFloat() / directions
+    }
+
+    private const val ORIENTATION_MIN_BUBBLES = 8
 
     private fun hasLightPaperInterior(
         lum: FloatArray,

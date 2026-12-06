@@ -38,6 +38,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -97,7 +98,7 @@ fun AnalyticsScreen(
         contentPadding = PaddingValues(UiConfig.Layout.ScreenHorizontalPadding),
         verticalArrangement = Arrangement.spacedBy(UiConfig.Spacing.SectionGap)
     ) {
-        item {
+        item(key = "analytics_header", contentType = "header") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(s.analyticsHeading, style = MaterialTheme.typography.headlineSmall)
                 QuizSelectorDropdown(
@@ -109,7 +110,7 @@ fun AnalyticsScreen(
         }
 
         if (pendingBatchCount > 0) {
-            item {
+            item(key = "pending_batch_banner", contentType = "banner") {
                 BatchPendingAnalyticsBanner(
                     pendingCount = pendingBatchCount,
                     isBusy = isBusy,
@@ -119,7 +120,7 @@ fun AnalyticsScreen(
         }
 
         if (analytics == null || analytics.totalStudents == 0) {
-            item {
+            item(key = "analytics_empty", contentType = "empty") {
                 EmptyStateCard(
                     icon = Icons.Rounded.BarChart,
                     title = s.noGradedPapersTitle,
@@ -132,7 +133,7 @@ fun AnalyticsScreen(
                 )
             }
         } else {
-            item {
+            item(key = "analytics_export_actions", contentType = "export_actions") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -164,7 +165,7 @@ fun AnalyticsScreen(
                 }
             }
 
-            item {
+            item(key = "analytics_kpis", contentType = "kpi_grid") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -207,15 +208,17 @@ fun AnalyticsScreen(
                 }
             }
 
-            item {
+            item(key = "analytics_histogram", contentType = "histogram") {
                 ScoreHistogramCard(buckets = analytics.buckets)
             }
 
-            val challenging = analytics.hardestQuestions.filter {
-                it.correctRate < UiConfig.ScoreThresholds.HardQuestion
-            }
-            if (challenging.isNotEmpty()) {
-                item {
+            item(key = "analytics_challenging", contentType = "challenging_card") {
+                val challenging = remember(analytics.hardestQuestions) {
+                    analytics.hardestQuestions.filter {
+                        it.correctRate < UiConfig.ScoreThresholds.HardQuestion
+                    }
+                }
+                if (challenging.isNotEmpty()) {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = AmberWarn.copy(alpha = 0.09f)),
                         border = BorderStroke(UiConfig.Borders.Thin, AmberWarn.copy(alpha = 0.35f)),
@@ -242,7 +245,7 @@ fun AnalyticsScreen(
                 }
             }
 
-            item {
+            item(key = "analytics_items_heading", contentType = "section_header") {
                 Text(
                     text = s.itemBreakdownHeading,
                     style = MaterialTheme.typography.titleLarge,
@@ -250,7 +253,11 @@ fun AnalyticsScreen(
                 )
             }
 
-            items(analytics.questionStats, key = { it.questionNumber }) { stat ->
+            items(
+                items = analytics.questionStats,
+                key = { it.questionNumber },
+                contentType = { "question_stat_card" }
+            ) { stat ->
                 QuestionItemAnalysisCard(
                     stat = stat,
                     totalStudents = analytics.totalStudents
@@ -289,13 +296,14 @@ private fun ScoreHistogramCard(buckets: List<ScoreBucket>) {
                 val n = buckets.size
                 val slotW = size.width / n
                 val barW = slotW * 0.56f
+                val corner = CornerRadius(12f, 12f)
                 buckets.forEachIndexed { idx, bucket ->
                     val left = idx * slotW + (slotW - barW) / 2f
                     drawRoundRect(
                         color = trackColor,
                         topLeft = Offset(left, 0f),
                         size = Size(barW, size.height),
-                        cornerRadius = CornerRadius(12f, 12f)
+                        cornerRadius = corner
                     )
                     val ratio = bucket.count.toFloat() / maxCount.toFloat()
                     val h = (size.height * ratio).coerceAtLeast(if (bucket.count > 0) 10f else 0f)
@@ -310,7 +318,7 @@ private fun ScoreHistogramCard(buckets: List<ScoreBucket>) {
                             color = color,
                             topLeft = Offset(left, size.height - h),
                             size = Size(barW, h),
-                            cornerRadius = CornerRadius(12f, 12f)
+                            cornerRadius = corner
                         )
                     }
                 }
@@ -409,39 +417,53 @@ private fun QuestionItemAnalysisCard(
             )
 
             if (stat.questionType != QuestionType.TEXT_ANSWER && stat.optionCounts.isNotEmpty()) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    stat.optionCounts.forEach { (letter, count) ->
-                        val isKey = letter in stat.correctOptions
-                        val pct = if (totalStudents > 0) (count * 100 / totalStudents) else 0
-                        val displayOption = when {
-                            stat.questionType == QuestionType.YES_NO && letter == "Y" -> s.yesLabel
-                            stat.questionType == QuestionType.YES_NO && letter == "N" -> s.noLabel
-                            else -> letter
-                        }
-                        Surface(
-                            color = if (isKey) EmeraldGrade.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(8.dp)
+                val renderOptionPill: @Composable (Map.Entry<String, Int>) -> Unit = { (letter, count) ->
+                    val isKey = letter in stat.correctOptions
+                    val pct = if (totalStudents > 0) (count * 100 / totalStudents) else 0
+                    val displayOption = when {
+                        stat.questionType == QuestionType.YES_NO && letter == "Y" -> s.yesLabel
+                        stat.questionType == QuestionType.YES_NO && letter == "N" -> s.noLabel
+                        else -> letter
+                    }
+                    Surface(
+                        color = if (isKey) EmeraldGrade.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    text = displayOption,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isKey) EmeraldGrade else MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "$pct%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            Text(
+                                text = displayOption,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isKey) EmeraldGrade else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "$pct%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                if (stat.optionCounts.size <= 5) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        stat.optionCounts.entries.forEach { entry ->
+                            renderOptionPill(entry)
+                        }
+                    }
+                } else {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        stat.optionCounts.entries.forEach { entry ->
+                            renderOptionPill(entry)
                         }
                     }
                 }
