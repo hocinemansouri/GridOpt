@@ -225,7 +225,7 @@ object OptiGradeBackupCodec {
             "Unsupported backup file format."
         }
         val schemaVersion = root.optInt("schemaVersion", 0)
-        require(schemaVersion >= 1) { "Invalid or unrecognized OptiGrade backup file." }
+        require(schemaVersion in 1..SCHEMA_VERSION) { "Unsupported or unrecognized OptiGrade backup version." }
 
         val now = System.currentTimeMillis()
         val exportedAt = root.optLong("exportedAtMillis", now)
